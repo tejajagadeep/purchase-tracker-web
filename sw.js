@@ -1,4 +1,4 @@
-const CACHE_NAME = 'purchase-tracker-web-v2';
+const CACHE_NAME = 'purchase-tracker-web-v4';
 const APP_ASSETS = [
   './',
   './index.html',
@@ -15,6 +15,7 @@ const APP_ASSETS = [
   './js/models.js',
   './js/githubStorage.js',
   './js/store.js',
+  './js/ui/components.js',
   './js/ui/icons.js',
   './js/ui/loginView.js',
   './js/ui/modals.js',

@@ -31,30 +31,26 @@ export function formatCurrency(amount, symbolOverride = null) {
   const num = Number(amount) || 0;
   const isNegative = num < 0;
   const absAmount = Math.abs(num);
-  const intPart = Math.trunc(absAmount);
-  const decimalPart = absAmount - intPart;
+  const [intStr, decStr] = absAmount.toFixed(2).split('.');
 
-  let result = formatIndianGrouping(intPart.toString());
-
-  if (decimalPart > 0.001) {
-    const decStr = absAmount.toFixed(2).split('.')[1];
+  let result = formatIndianGrouping(intStr);
+  if (decStr !== '00') {
     result = `${result}.${decStr}`;
   }
 
   const symbol = symbolOverride || currentCurrencySymbol;
-  return `${isNegative ? '- ' : ''}${symbol}${result}`;
+  return `${isNegative && absAmount >= 0.005 ? '- ' : ''}${symbol}${result}`;
 }
 
 export function formatCurrencyWithDecimals(amount, symbolOverride = null) {
   const num = Number(amount) || 0;
   const isNegative = num < 0;
   const absAmount = Math.abs(num);
-  const intPart = Math.trunc(absAmount);
+  const [intStr, decStr] = absAmount.toFixed(2).split('.');
 
-  const integerFormatted = formatIndianGrouping(intPart.toString());
-  const decStr = absAmount.toFixed(2).split('.')[1];
+  const integerFormatted = formatIndianGrouping(intStr);
   const symbol = symbolOverride || currentCurrencySymbol;
-  return `${isNegative ? '- ' : ''}${symbol}${integerFormatted}.${decStr}`;
+  return `${isNegative && absAmount >= 0.005 ? '- ' : ''}${symbol}${integerFormatted}.${decStr}`;
 }
 
 export function formatPriceForInput(price) {

@@ -1,5 +1,6 @@
 import { APP_CONSTANTS } from '../constants.js';
 import { getCurrencySymbol } from '../formatters.js';
+import { bindAppShellEvents, renderAppShell } from './components.js';
 import { escapeHtml, iconSvg } from './icons.js';
 
 export function renderGuideView(container, { navigate }) {
@@ -16,7 +17,7 @@ export function renderGuideView(container, { navigate }) {
         {
           title: 'Create Main Groups',
           detail:
-            'Tap "Switch Group" in the top menu or top bar to create new groups (e.g. "Bike Touring", "Home Expenses"). You can set a target budget and an optional description.',
+            'Tap "Switch Group" in the top bar to create new groups (e.g. "Bike Touring", "Home Expenses"). You can set a target budget and an optional description.',
         },
         {
           title: 'Add Sub-Groups / Months',
@@ -110,7 +111,7 @@ export function renderGuideView(container, { navigate }) {
         {
           title: 'Open Calendar View',
           detail:
-            'Tap the Calendar icon in the top app bar or top menu to open the Monthly Expense Calendar.',
+            'Tap Calendar in the navigation bar or top menu to open the Monthly Expense Calendar.',
         },
         {
           title: 'Daily Spending Breakdown',
@@ -134,7 +135,7 @@ export function renderGuideView(container, { navigate }) {
         {
           title: 'Manage Master Templates',
           detail:
-            'Go to Menu > Manage Master Templates to create master template presets (e.g., "Camping Trip Checklist", "Monthly Grocery List").',
+            'Open Templates to create master template presets (e.g., "Camping Trip Checklist", "Monthly Grocery List").',
         },
         {
           title: 'Copy Items from Template',
@@ -157,7 +158,7 @@ export function renderGuideView(container, { navigate }) {
         {
           title: 'Export JSON / CSV Backup',
           detail:
-            'Go to Menu > Backup & Restore Data to download a JSON backup (compatible with the Android app) or CSV spreadsheet.',
+            'Open Backup & Sync to download a JSON backup (compatible with the Android app) or CSV spreadsheet.',
         },
         {
           title: 'Merge or Replace Data',
@@ -168,62 +169,60 @@ export function renderGuideView(container, { navigate }) {
     },
   ];
 
-  container.innerHTML = `
-    <div class="app-shell">
-      <header class="app-bar">
-        <div class="app-bar-inner">
-          <button type="button" id="guide-back-btn" class="icon-btn" title="Back">${iconSvg('arrow_back', 22)}</button>
-          <h1 class="app-bar-title">User Guide &amp; Feature Help</h1>
+  const bodyHtml = `
+    <div class="page-padding">
+      <div class="card" style="background:var(--md-primary-container); color:var(--md-on-primary-container); padding:18px; display:flex; align-items:center; gap:14px; margin-bottom:18px;">
+        <div class="avatar lg" style="background:var(--md-primary); color:var(--md-on-primary);">
+          ${iconSvg('menu_book', 24)}
         </div>
-      </header>
-
-      <main class="main-content">
-        <div class="page-padding">
-          <div class="card" style="background:var(--md-primary-container); color:var(--md-on-primary-container); padding:16px; display:flex; align-items:center; gap:12px; margin-bottom:20px;">
-            <div class="avatar lg" style="background:var(--md-primary); color:var(--md-on-primary);">
-              ${iconSvg('menu_book', 24)}
-            </div>
-            <div>
-              <div style="font-size:16px; font-weight:700;">Welcome to Purchase Tracker!</div>
-              <div style="font-size:12px; opacity:0.88; margin-top:2px;">
-                Learn how to plan budgets, track partial purchases, manage templates, and sync privately with GitHub.
-              </div>
-            </div>
-          </div>
-
-          ${sections.map((sec) => `
-            <details class="card guide-card">
-              <summary class="guide-summary">
-                <div class="avatar" style="background:${sec.color}22; color:${sec.color};">
-                  ${iconSvg(sec.icon, 20)}
-                </div>
-                <div style="flex:1; min-width:0;">
-                  <div style="font-weight:700; font-size:14px;">${escapeHtml(sec.title)}</div>
-                  <div class="muted" style="font-size:11px;">${escapeHtml(sec.description)}</div>
-                </div>
-              </summary>
-              <div class="guide-body">
-                ${sec.steps.map((s) => `
-                  <div class="guide-step">
-                    <span style="color:${sec.color}; flex-shrink:0; margin-top:1px;">${iconSvg('arrow_right', 18)}</span>
-                    <div>
-                      <div style="font-weight:700; font-size:13px;">${escapeHtml(s.title)}</div>
-                      <div style="font-size:12px; color:var(--md-on-surface-variant); margin-top:2px; line-height:1.4;">${escapeHtml(s.detail)}</div>
-                    </div>
-                  </div>
-                `).join('')}
-              </div>
-            </details>
-          `).join('')}
-
-          <div style="text-align:center; margin-top:28px;" class="muted">
-            <div style="font-weight:700; font-size:12px;">${escapeHtml(APP_CONSTANTS.versionDisplay)}</div>
-            <div style="font-size:11px; margin-top:4px;">100% Private GitHub-Backed PWA</div>
+        <div>
+          <div style="font-size:17px; font-weight:800;">Welcome to Purchase Tracker!</div>
+          <div style="font-size:12.5px; opacity:0.9; margin-top:2px;">
+            Learn how to plan budgets, track partial purchases, manage templates, and sync privately with GitHub.
           </div>
         </div>
-      </main>
+      </div>
+
+      ${sections.map((sec, idx) => `
+        <details class="card guide-card" ${idx === 0 ? 'open' : ''}>
+          <summary class="guide-summary">
+            <div class="avatar" style="background:${sec.color}22; color:${sec.color};">
+              ${iconSvg(sec.icon, 20)}
+            </div>
+            <div style="flex:1; min-width:0;">
+              <div style="font-weight:700; font-size:14px;">${escapeHtml(sec.title)}</div>
+              <div class="muted" style="font-size:11.5px;">${escapeHtml(sec.description)}</div>
+            </div>
+            <span class="guide-chevron">${iconSvg('chevron_right', 20)}</span>
+          </summary>
+          <div class="guide-body">
+            ${sec.steps.map((s) => `
+              <div class="guide-step">
+                <span style="color:${sec.color}; flex-shrink:0; margin-top:1px;">${iconSvg('arrow_right', 18)}</span>
+                <div>
+                  <div style="font-weight:700; font-size:13px;">${escapeHtml(s.title)}</div>
+                  <div style="font-size:12.5px; color:var(--md-on-surface-variant); margin-top:2px; line-height:1.45;">${escapeHtml(s.detail)}</div>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </details>
+      `).join('')}
+
+      <div style="text-align:center; margin-top:28px;" class="muted">
+        <div style="font-weight:700; font-size:12px;">${escapeHtml(APP_CONSTANTS.versionDisplay)}</div>
+        <div style="font-size:11px; margin-top:4px;">100% Private GitHub-Backed PWA</div>
+      </div>
     </div>
   `;
 
-  container.querySelector('#guide-back-btn').addEventListener('click', () => navigate('home'));
+  container.innerHTML = renderAppShell({
+    activeRoute: 'guide',
+    title: 'User Guide & Feature Help',
+    showBack: true,
+    backBtnId: 'guide-back-btn',
+    bodyHtml,
+  });
+
+  bindAppShellEvents(container, { navigate });
 }

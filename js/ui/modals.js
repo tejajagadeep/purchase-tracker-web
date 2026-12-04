@@ -89,6 +89,7 @@ export function showConfirmDialog({
   danger = false,
 }) {
   return new Promise((resolve) => {
+    let settled = false;
     const { backdrop, close } = openModal(
       `
       <div class="dialog-box" role="dialog" aria-modal="true">
@@ -103,17 +104,28 @@ export function showConfirmDialog({
       {
         centered: true,
         sheetResponsive: false,
-        onClose: () => resolve(false),
+        onClose: () => {
+          if (!settled) {
+            settled = true;
+            resolve(false);
+          }
+        },
       }
     );
 
     backdrop.querySelector('[data-action="cancel"]').addEventListener('click', () => {
-      close();
-      resolve(false);
+      if (!settled) {
+        settled = true;
+        close();
+        resolve(false);
+      }
     });
     backdrop.querySelector('[data-action="confirm"]').addEventListener('click', () => {
-      backdrop.remove();
-      resolve(true);
+      if (!settled) {
+        settled = true;
+        close();
+        resolve(true);
+      }
     });
   });
 }
@@ -278,10 +290,10 @@ export function openPurchaseFormModal({ existingItem = null, onSaved = null } = 
           </div>
 
           <div class="form-field">
-            <label class="form-label">Actual Price (${escapeHtml(currency)}) (Optional)</label>
-            <div class="input-wrap">
+            <label class="form-label">${qtyNum > 1 ? `Actual Total (${escapeHtml(currency)}) (Auto-calculated from units)` : `Actual Price (${escapeHtml(currency)}) (Optional)`}</label>
+            <div class="input-wrap" style="${qtyNum > 1 ? 'opacity:0.85;' : ''}">
               <span class="input-prefix currency">${escapeHtml(currency)}</span>
-              <input id="pf-actual" type="number" min="0" step="0.01" class="input-el" placeholder="Leave empty if same as planned" value="${escapeHtml(state.actualPrice)}" />
+              <input id="pf-actual" type="number" min="0" step="0.01" class="input-el" placeholder="${qtyNum > 1 ? 'Auto-summed from checked units' : 'Leave empty if same as planned'}" value="${escapeHtml(state.actualPrice)}" ${qtyNum > 1 ? 'readonly' : ''} />
             </div>
           </div>
 
@@ -338,27 +350,31 @@ export function openPurchaseFormModal({ existingItem = null, onSaved = null } = 
                   const isBought = Boolean(state.unitDates[i]);
                   return `
                     <div class="unit-row">
-                      <input type="checkbox" class="item-checkbox pf-unit-chk" data-idx="${i}" ${isBought ? 'checked' : ''} />
-                      <span class="unit-row-label">Unit ${i + 1}:</span>
-                      <div style="flex:3; min-width:0;">
-                        ${isBought
-                          ? `<input type="date" class="input-el pf-unit-date" data-idx="${i}" value="${toDateInputValue(state.unitDates[i])}" style="border:1px solid var(--md-outline-variant); border-radius:6px; padding:5px 6px; font-size:12px;" />`
-                          : `<span class="muted" style="font-style:italic; font-size:12px;">Pending</span>`
-                        }
+                      <div class="unit-row-head">
+                        <input type="checkbox" class="item-checkbox pf-unit-chk" data-idx="${i}" ${isBought ? 'checked' : ''} />
+                        <span class="unit-row-label">Unit ${i + 1}:</span>
                       </div>
-                      <div style="flex:2; min-width:0;">
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          class="input-el pf-unit-price"
-                          data-idx="${i}"
-                          placeholder="${plannedNum > 0 ? plannedNum.toFixed(0) : '0'}"
-                          value="${escapeHtml(state.unitPrices[i] || '')}"
-                          ${isBought ? '' : 'disabled'}
-                          title="Paid (${escapeHtml(currency)})"
-                          style="border:1px solid var(--md-outline-variant); border-radius:6px; padding:5px 6px; font-size:12px; opacity:${isBought ? 1 : 0.5};"
-                        />
+                      <div class="unit-row-inputs">
+                        <div style="flex:3; min-width:0;">
+                          ${isBought
+                            ? `<input type="date" class="unit-input pf-unit-date" data-idx="${i}" value="${toDateInputValue(state.unitDates[i])}" />`
+                            : `<span class="muted" style="font-style:italic; font-size:12px;">Pending</span>`
+                          }
+                        </div>
+                        <div style="flex:2; min-width:74px;">
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            class="unit-input tabular-nums pf-unit-price"
+                            data-idx="${i}"
+                            placeholder="${plannedNum > 0 ? plannedNum.toFixed(0) : '0'}"
+                            value="${escapeHtml(state.unitPrices[i] || '')}"
+                            ${isBought ? '' : 'disabled'}
+                            title="Paid (${escapeHtml(currency)})"
+                            style="opacity:${isBought ? 1 : 0.5};"
+                          />
+                        </div>
                       </div>
                     </div>
                   `;
@@ -406,9 +422,15 @@ export function openPurchaseFormModal({ existingItem = null, onSaved = null } = 
     });
 
     sheet.querySelector('#pf-qty')?.addEventListener('change', (e) => {
-      const newQty = Math.max(1, parseInt(e.target.value, 10) || 1);
-      state.quantity = newQty;
-      while (state.unitDates.length < newQty) {
+      const parsed = parseInt(e.target.value, 10);
+      if (Number.isNaN(parsed) || parsed < 1) {
+        state.error = 'Quantity must be at least 1';
+        render();
+        return;
+      }
+      state.error = '';
+      state.quantity = parsed;
+      while (state.unitDates.length < parsed) {
         state.unitDates.push(null);
         state.savedUnitDates.push(null);
         state.unitPrices.push('');
@@ -515,7 +537,13 @@ export function openPurchaseFormModal({ existingItem = null, onSaved = null } = 
         render();
         return;
       }
-      const qty = Math.max(1, parseInt(state.quantity, 10) || 1);
+      const qtyInputEl = sheet.querySelector('#pf-qty');
+      const qty = parseInt(qtyInputEl ? qtyInputEl.value : state.quantity, 10);
+      if (Number.isNaN(qty) || qty < 1) {
+        state.error = 'Quantity must be at least 1';
+        render();
+        return;
+      }
       const plannedPrice = parseFloat(state.plannedPrice);
       if (Number.isNaN(plannedPrice) || plannedPrice < 0) {
         state.error = 'Invalid planned price';
@@ -548,7 +576,7 @@ export function openPurchaseFormModal({ existingItem = null, onSaved = null } = 
         return;
       }
 
-      const validDates = state.unitDates.slice(0, qty).filter(Boolean);
+      const validDates = [];
       const unitActualPrices = [];
       let sumUnitPrices = 0;
       let boughtCountLocal = 0;
@@ -556,16 +584,15 @@ export function openPurchaseFormModal({ existingItem = null, onSaved = null } = 
       for (let i = 0; i < qty; i++) {
         if (state.unitDates[i]) {
           boughtCountLocal++;
+          validDates.push(state.unitDates[i]);
           const p = parseFloat(state.unitPrices[i]);
-          if (!Number.isNaN(p)) {
+          if (!Number.isNaN(p) && p >= 0) {
             unitActualPrices.push(p);
             sumUnitPrices += p;
           } else {
             unitActualPrices.push(null);
             sumUnitPrices += plannedPrice;
           }
-        } else {
-          unitActualPrices.push(null);
         }
       }
 
@@ -632,6 +659,7 @@ export function openGroupDialog({ existingGroup = null } = {}) {
             <div class="input-wrap">
               <input id="gd-name" type="text" maxlength="30" class="input-el" placeholder="e.g. Car Touring, Monthly Expenses" value="${escapeHtml(existingGroup?.name || '')}" required />
             </div>
+            <div id="gd-err" class="field-error"></div>
           </div>
           <div class="form-field">
             <label class="form-label">Group Description (Optional)</label>
@@ -663,7 +691,11 @@ export function openGroupDialog({ existingGroup = null } = {}) {
   backdrop.querySelector('#group-dialog-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const name = backdrop.querySelector('#gd-name').value.trim();
-    if (!name) return;
+    const errEl = backdrop.querySelector('#gd-err');
+    if (!name) {
+      if (errEl) errEl.textContent = 'Please enter group name';
+      return;
+    }
     const desc = backdrop.querySelector('#gd-desc').value.trim();
     const budgetRaw = backdrop.querySelector('#gd-budget').value.trim();
     const budget = budgetRaw !== '' ? parseFloat(budgetRaw) : null;
@@ -700,6 +732,7 @@ export function openSubGroupDialog({ existingSubGroup = null } = {}) {
             <div class="input-wrap">
               <input id="sgd-name" type="text" maxlength="30" class="input-el" placeholder="e.g. October 2026, November 2026" value="${escapeHtml(existingSubGroup?.name || '')}" required />
             </div>
+            <div id="sgd-err" class="field-error"></div>
           </div>
           <div class="form-field">
             <label class="form-label">Target Sub-Group Budget (${escapeHtml(currency)}) (Optional)</label>
@@ -736,7 +769,11 @@ export function openSubGroupDialog({ existingSubGroup = null } = {}) {
   backdrop.querySelector('#subgroup-dialog-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const name = backdrop.querySelector('#sgd-name').value.trim();
-    if (!name) return;
+    const errEl = backdrop.querySelector('#sgd-err');
+    if (!name) {
+      if (errEl) errEl.textContent = 'Please enter sub-group name';
+      return;
+    }
     const budgetRaw = backdrop.querySelector('#sgd-budget').value.trim();
     const budget = budgetRaw !== '' ? parseFloat(budgetRaw) : null;
 
@@ -807,13 +844,19 @@ export function openMoveGroupDialog(sourceGroup) {
 // ---------------------------------------------------------------------------
 
 export function openGroupSelectorSheet() {
-  const allGroups = store.getRegularGroups();
   const activeGroup = store.getActiveGroup();
   let searchQuery = '';
   let openMenuGroupId = null;
 
   const { backdrop, close } = openModal(`<div class="bottom-sheet" role="dialog" aria-modal="true"></div>`);
   const sheet = backdrop.querySelector('.bottom-sheet');
+
+  sheet.addEventListener('click', (e) => {
+    if (openMenuGroupId && !e.target.closest('.gs-actions')) {
+      openMenuGroupId = null;
+      render();
+    }
+  });
 
   function render() {
     const groups = store.getRegularGroups();
@@ -1068,21 +1111,21 @@ export function openGroupDetailsModal() {
               ${iconSvg('receipt_long', 18)}
               <span>Items Planned Total</span>
             </div>
-            <div class="metric-row-val" style="color:${group.targetBudget != null && metrics.itemsPlannedTotal > group.targetBudget ? '#e65100' : 'var(--md-on-surface)'};">${escapeHtml(formatCurrencyWithDecimals(metrics.itemsPlannedTotal))}</div>
+            <div class="metric-row-val" style="color:${group.targetBudget != null && metrics.itemsPlannedTotal > group.targetBudget ? 'var(--md-orange-text)' : 'var(--md-on-surface)'};">${escapeHtml(formatCurrencyWithDecimals(metrics.itemsPlannedTotal))}</div>
           </div>
           <div class="metric-row">
-            <div class="metric-row-left" style="color:#e65100;">
+            <div class="metric-row-left" style="color:var(--md-orange-text);">
               ${iconSvg('shopping_cart', 18)}
               <span style="color:var(--md-on-surface);">Items Unplanned Spent</span>
             </div>
-            <div class="metric-row-val" style="color:#e65100;">${escapeHtml(formatCurrencyWithDecimals(metrics.unplannedSpent))}</div>
+            <div class="metric-row-val" style="color:var(--md-orange-text);">${escapeHtml(formatCurrencyWithDecimals(metrics.unplannedSpent))}</div>
           </div>
           <div class="metric-row">
-            <div class="metric-row-left" style="color:#1565c0;">
+            <div class="metric-row-left" style="color:var(--md-primary);">
               ${iconSvg('shopping_bag_outlined', 18)}
               <span style="color:var(--md-on-surface);">Items Planned Remaining</span>
             </div>
-            <div class="metric-row-val" style="color:#1565c0;">${escapeHtml(formatCurrencyWithDecimals(metrics.itemsPlannedRemaining))}</div>
+            <div class="metric-row-val" style="color:var(--md-primary);">${escapeHtml(formatCurrencyWithDecimals(metrics.itemsPlannedRemaining))}</div>
           </div>
         </div>
 
@@ -1103,11 +1146,11 @@ export function openGroupDetailsModal() {
             <div class="metric-row-val" style="color:var(--md-green);">${escapeHtml(formatCurrencyWithDecimals(metrics.itemsSavedTotal))}</div>
           </div>
           <div class="metric-row">
-            <div class="metric-row-left" style="color:${metrics.totalSaved >= 0 ? 'var(--md-green)' : '#e65100'};">
+            <div class="metric-row-left" style="color:${metrics.totalSaved >= 0 ? 'var(--md-green)' : 'var(--md-orange-text)'};">
               ${iconSvg('savings_outlined', 18)}
               <span style="color:var(--md-on-surface);">Total Saved Amount</span>
             </div>
-            <div class="metric-row-val" style="color:${metrics.totalSaved >= 0 ? 'var(--md-green)' : '#e65100'};">${escapeHtml(formatCurrencyWithDecimals(metrics.totalSaved))}</div>
+            <div class="metric-row-val" style="color:${metrics.totalSaved >= 0 ? 'var(--md-green)' : 'var(--md-orange-text)'};">${escapeHtml(formatCurrencyWithDecimals(metrics.totalSaved))}</div>
           </div>
         </div>
 

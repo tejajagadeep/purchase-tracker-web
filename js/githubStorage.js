@@ -13,7 +13,7 @@ const MAX_CONFLICT_RETRIES = 3;
 export function encodeUtf8Base64(str) {
   const bytes = new TextEncoder().encode(str);
   let binary = '';
-  const chunkSize = 0x8000;
+  const chunkSize = 0x4000;
   for (let i = 0; i < bytes.length; i += chunkSize) {
     const slice = bytes.subarray(i, i + chunkSize);
     binary += String.fromCharCode.apply(null, slice);
@@ -119,9 +119,16 @@ export async function fetchPurchasesFile({ owner, repo, token }) {
   }
 
   const fileMeta = await response.json();
+  if (!fileMeta || Array.isArray(fileMeta)) {
+    throw new GitHubStorageError(
+      'Unexpected repository path response for purchases.json.',
+      200,
+      'INVALID_FILE_META'
+    );
+  }
   let rawText = '';
 
-  if (fileMeta.content) {
+  if (typeof fileMeta.content === 'string' && fileMeta.content.length > 0) {
     rawText = decodeUtf8Base64(fileMeta.content);
   } else if (fileMeta.sha) {
     // Fallback for files > 1MB using Git Blobs API

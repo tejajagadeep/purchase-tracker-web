@@ -2,6 +2,12 @@ import { store } from './store.js';
 import { renderBackupView } from './ui/backupView.js';
 import { renderCalendarView } from './ui/calendarView.js';
 import { renderCategoriesView } from './ui/categoriesView.js';
+import {
+  bindAppShellEvents,
+  renderAppShell,
+  renderDashboardSkeletonHtml,
+  renderSyncPillHtml,
+} from './ui/components.js';
 import { renderGuideView } from './ui/guideView.js';
 import { renderHomeView } from './ui/homeView.js';
 import { renderLoginView } from './ui/loginView.js';
@@ -10,6 +16,7 @@ import { renderTemplatesView } from './ui/templatesView.js';
 
 const rootEl = document.getElementById('app');
 let currentRoute = 'home';
+let isInitialSyncing = false;
 
 function applyTheme() {
   const prefersDark =
@@ -53,6 +60,16 @@ function renderCurrentView() {
     return;
   }
 
+  if (isInitialSyncing && currentRoute === 'home') {
+    rootEl.innerHTML = renderAppShell({
+      activeRoute: 'home',
+      title: 'Purchase Tracker',
+      bodyHtml: renderDashboardSkeletonHtml(),
+    });
+    bindAppShellEvents(rootEl, { navigate });
+    return;
+  }
+
   switch (currentRoute) {
     case 'calendar':
       renderCalendarView(rootEl, { navigate });
@@ -77,11 +94,22 @@ function renderCurrentView() {
 }
 
 store.subscribe(() => {
-  // Avoid clobbering active text inputs inside non-home views unless auth changed
   if (!store.auth || currentRoute === 'home') {
     renderCurrentView();
   } else {
     applyTheme();
+    // Keep header sync pill fresh across all sub-views without resetting inputs
+    const pill = document.getElementById('shell-sync-pill');
+    if (pill) {
+      const temp = document.createElement('div');
+      temp.innerHTML = renderSyncPillHtml('shell-sync-pill').trim();
+      const freshPill = temp.firstElementChild;
+      if (freshPill) {
+        pill.className = freshPill.className;
+        pill.title = freshPill.title;
+        pill.innerHTML = freshPill.innerHTML;
+      }
+    }
   }
 });
 
@@ -90,11 +118,17 @@ function bootstrap() {
   applyTheme();
   const savedAuth = store.loadSavedAuth();
   if (savedAuth) {
-    // Instant initial load from localStorage cache
-    store.loadFromCache();
+    const hasCache = store.loadFromCache();
+    if (!hasCache) {
+      isInitialSyncing = true;
+    }
     renderCurrentView();
-    // Background sync with GitHub
-    store.pullFromGitHub({ silent: true });
+    store.pullFromGitHub({ silent: hasCache }).finally(() => {
+      if (isInitialSyncing) {
+        isInitialSyncing = false;
+        renderCurrentView();
+      }
+    });
   } else {
     renderCurrentView();
   }

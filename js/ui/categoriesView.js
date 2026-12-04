@@ -5,10 +5,13 @@ import {
   sortCategoriesList,
 } from '../constants.js';
 import { store } from '../store.js';
+import { bindAppShellEvents, renderAppShell } from './components.js';
 import { categoryIconSvg, escapeHtml, iconSvg } from './icons.js';
 import { openModal, showConfirmDialog, showToast } from './modals.js';
 
 export function renderCategoriesView(container, { navigate }) {
+  let filterQuery = '';
+
   function openIconPicker(category) {
     const currentKey = resolveCategoryIconKey(category, store.customIcons);
     const { backdrop, close } = openModal(
@@ -142,68 +145,45 @@ export function renderCategoriesView(container, { navigate }) {
     });
   }
 
-  function paint() {
+  function renderCategoryList() {
     const categories = store.categories;
+    const q = filterQuery.trim().toLowerCase();
+    const filtered = categories
+      .map((cat, index) => ({ cat, index }))
+      .filter((entry) => !q || entry.cat.toLowerCase().includes(q));
 
-    container.innerHTML = `
-      <div class="app-shell">
-        <header class="app-bar">
-          <div class="app-bar-inner">
-            <button type="button" id="cat-back-btn" class="icon-btn" title="Back">${iconSvg('arrow_back', 22)}</button>
-            <h1 class="app-bar-title">Manage Categories</h1>
-            <div class="app-bar-actions">
-              <button type="button" id="cat-reset-btn" class="icon-btn" title="Reset to Defaults">
-                ${iconSvg('restart_alt', 22)}
-              </button>
+    if (filtered.length === 0) {
+      return `
+        <div class="empty-state" style="margin:8px 0;">
+          <div>No categories match "${escapeHtml(filterQuery)}"</div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="responsive-grid-2" style="padding:0;">
+        ${filtered.map(({ cat, index }) => `
+          <div class="card" style="padding:10px 14px; display:flex; align-items:center; gap:12px;">
+            <button type="button" class="avatar cat-icon-btn" data-cat="${escapeHtml(cat)}" style="border:none; cursor:pointer;" title="Tap icon to change">
+              ${categoryIconSvg(cat, store.customIcons, 20)}
+            </button>
+            <div style="flex:1; min-width:0;">
+              <div style="font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(cat)}</div>
+              <div class="muted" style="font-size:11px;">Tap icon to change</div>
             </div>
+            <button type="button" class="icon-btn sm cat-edit-btn" data-idx="${index}" title="Edit Name">
+              ${iconSvg('edit_outlined', 19)}
+            </button>
+            <button type="button" class="icon-btn sm cat-del-btn" data-idx="${index}" style="color:var(--md-error);" title="Delete Category">
+              ${iconSvg('delete_outline', 19)}
+            </button>
           </div>
-        </header>
-
-        <main class="main-content">
-          <div class="list-stack" style="padding-top:12px;">
-            ${categories.map((cat, index) => `
-              <div class="card" style="padding:10px 14px; display:flex; align-items:center; gap:12px;">
-                <button type="button" class="avatar cat-icon-btn" data-cat="${escapeHtml(cat)}" style="border:none; cursor:pointer;" title="Tap icon to change">
-                  ${categoryIconSvg(cat, store.customIcons, 20)}
-                </button>
-                <div style="flex:1; min-width:0;">
-                  <div style="font-weight:600;">${escapeHtml(cat)}</div>
-                  <div class="muted" style="font-size:11px;">Tap icon to change</div>
-                </div>
-                <button type="button" class="icon-btn sm cat-edit-btn" data-idx="${index}" title="Edit Name">
-                  ${iconSvg('edit_outlined', 20)}
-                </button>
-                <button type="button" class="icon-btn sm cat-del-btn" data-idx="${index}" style="color:var(--md-error);" title="Delete Category">
-                  ${iconSvg('delete_outline', 20)}
-                </button>
-              </div>
-            `).join('')}
-          </div>
-        </main>
-
-        <button type="button" id="cat-fab" class="fab">
-          ${iconSvg('add', 20)} <span>Add Category</span>
-        </button>
+        `).join('')}
       </div>
     `;
+  }
 
-    container.querySelector('#cat-back-btn').addEventListener('click', () => navigate('home'));
-    container.querySelector('#cat-fab').addEventListener('click', openAddCategoryDialog);
-
-    container.querySelector('#cat-reset-btn').addEventListener('click', async () => {
-      const ok = await showConfirmDialog({
-        title: 'Reset Categories',
-        message: 'Reset categories list back to default categories?',
-        confirmLabel: 'Reset',
-        danger: true,
-      });
-      if (ok) {
-        store.setCategories(sortCategoriesList(DEFAULT_CATEGORIES));
-        showToast('Categories reset to default!');
-        paint();
-      }
-    });
-
+  function bindCategoryEvents() {
     container.querySelectorAll('.cat-icon-btn').forEach((btn) => {
       btn.addEventListener('click', () => openIconPicker(btn.dataset.cat));
     });
@@ -235,6 +215,69 @@ export function renderCategoriesView(container, { navigate }) {
           paint();
         }
       });
+    });
+  }
+
+  function paint() {
+    const headerActionsHtml = `
+      <button type="button" id="cat-reset-btn" class="icon-btn" title="Reset to Defaults">
+        ${iconSvg('restart_alt', 20)}
+      </button>
+    `;
+
+    const bodyHtml = `
+      <div class="page-padding">
+        <div class="form-field">
+          <div class="search-input-box">
+            <span class="muted" style="display:inline-flex;">${iconSvg('search', 18)}</span>
+            <input id="cat-search" type="text" placeholder="Filter categories (${store.categories.length})..." value="${escapeHtml(filterQuery)}" />
+          </div>
+        </div>
+        <div id="cat-list-root">
+          ${renderCategoryList()}
+        </div>
+      </div>
+    `;
+
+    const fabHtml = `
+      <button type="button" id="cat-fab" class="fab">
+        ${iconSvg('add', 20)} <span>Add Category</span>
+      </button>
+    `;
+
+    container.innerHTML = renderAppShell({
+      activeRoute: 'categories',
+      title: 'Manage Categories',
+      showBack: true,
+      backBtnId: 'cat-back-btn',
+      headerActionsHtml,
+      bodyHtml,
+      fabHtml,
+    });
+
+    bindAppShellEvents(container, { navigate });
+    bindCategoryEvents();
+
+    container.querySelector('#cat-search').addEventListener('input', (e) => {
+      filterQuery = e.target.value;
+      container.querySelector('#cat-list-root').innerHTML = renderCategoryList();
+      bindCategoryEvents();
+    });
+
+    container.querySelector('#cat-fab').addEventListener('click', openAddCategoryDialog);
+
+    container.querySelector('#cat-reset-btn').addEventListener('click', async () => {
+      const ok = await showConfirmDialog({
+        title: 'Reset Categories',
+        message: 'Reset categories list back to default categories?',
+        confirmLabel: 'Reset',
+        danger: true,
+      });
+      if (ok) {
+        store.setCategories(sortCategoriesList(DEFAULT_CATEGORIES));
+        showToast('Categories reset to default!');
+        paint();
+      }
     });
   }
 

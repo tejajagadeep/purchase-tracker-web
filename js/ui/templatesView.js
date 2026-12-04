@@ -1,5 +1,6 @@
 import { formatCurrency, getCurrencySymbol } from '../formatters.js';
 import { store } from '../store.js';
+import { bindAppShellEvents, renderAppShell } from './components.js';
 import { categoryIconSvg, escapeHtml, iconSvg } from './icons.js';
 import { openModal, showConfirmDialog, showToast } from './modals.js';
 
@@ -19,6 +20,7 @@ export function renderTemplatesView(container, { navigate }) {
               <div class="input-wrap">
                 <input id="ntg-name" type="text" maxlength="30" class="input-el" placeholder="e.g. Camping Trip Template" required />
               </div>
+              <div id="ntg-err" class="field-error"></div>
             </div>
           </div>
           <div class="dialog-actions">
@@ -36,7 +38,11 @@ export function renderTemplatesView(container, { navigate }) {
     backdrop.querySelector('#ntg-form').addEventListener('submit', (e) => {
       e.preventDefault();
       const name = backdrop.querySelector('#ntg-name').value.trim();
-      if (!name) return;
+      const errEl = backdrop.querySelector('#ntg-err');
+      if (!name) {
+        if (errEl) errEl.textContent = 'Please enter template name';
+        return;
+      }
       const newGroup = store.addTemplateGroup(name);
       templateGroups = store.getTemplateGroups();
       selectedTemplateId = newGroup.id;
@@ -48,8 +54,6 @@ export function renderTemplatesView(container, { navigate }) {
   function openAddTemplateItemDialog() {
     const currency = getCurrencySymbol();
     const categories = store.categories;
-    let qty = 1;
-    let price = '';
 
     const { backdrop, close } = openModal(
       `
@@ -92,6 +96,7 @@ export function renderTemplatesView(container, { navigate }) {
                 <input id="ati-notes" type="text" class="input-el" />
               </div>
             </div>
+            <div id="ati-err" class="field-error"></div>
           </div>
           <div class="dialog-actions">
             <button type="button" class="btn btn-text" id="ati-cancel">Cancel</button>
@@ -124,17 +129,32 @@ export function renderTemplatesView(container, { navigate }) {
     backdrop.querySelector('#ati-form').addEventListener('submit', (e) => {
       e.preventDefault();
       if (!selectedTemplateId) return;
+      const errEl = backdrop.querySelector('#ati-err');
       const cleanName = backdrop.querySelector('#ati-name').value.trim();
+      if (!cleanName) {
+        if (errEl) errEl.textContent = 'Please enter item name';
+        return;
+      }
+      const parsedQty = parseInt(qtyEl.value, 10);
+      if (Number.isNaN(parsedQty) || parsedQty < 1) {
+        if (errEl) errEl.textContent = 'Quantity must be at least 1';
+        return;
+      }
+      const parsedPrice = parseFloat(priceEl.value);
+      if (Number.isNaN(parsedPrice) || parsedPrice < 0) {
+        if (errEl) errEl.textContent = 'Please enter a valid non-negative price';
+        return;
+      }
       const currentItems = store.getTemplateItems(selectedTemplateId);
       if (currentItems.some((i) => i.name.trim().toLowerCase() === cleanName.toLowerCase())) {
-        showToast(`An item named "${cleanName}" already exists in this template preset.`);
+        if (errEl) errEl.textContent = `An item named "${cleanName}" already exists in this template preset.`;
         return;
       }
 
       store.addTemplateItem(selectedTemplateId, {
         name: cleanName,
-        quantity: Math.max(1, parseInt(qtyEl.value, 10) || 1),
-        plannedPrice: parseFloat(priceEl.value) || 0,
+        quantity: parsedQty,
+        plannedPrice: parsedPrice,
         category: backdrop.querySelector('#ati-cat').value,
         notes: backdrop.querySelector('#ati-notes').value.trim() || null,
       });
@@ -151,75 +171,80 @@ export function renderTemplatesView(container, { navigate }) {
     const selectedTemplate = templateGroups.find((g) => g.id === selectedTemplateId) || null;
     const templateItems = selectedTemplate ? store.getTemplateItems(selectedTemplate.id) : [];
 
-    container.innerHTML = `
-      <div class="app-shell">
-        <header class="app-bar">
-          <div class="app-bar-inner">
-            <button type="button" id="tmpl-back-btn" class="icon-btn" title="Back">${iconSvg('arrow_back', 22)}</button>
-            <h1 class="app-bar-title">Manage Master Templates</h1>
-            <div class="app-bar-actions">
-              <button type="button" id="tmpl-del-group-btn" class="icon-btn" style="color:var(--md-error);" title="Delete Master Template Preset">
-                ${iconSvg('delete_outline', 22)}
-              </button>
-              <button type="button" id="tmpl-add-group-btn" class="icon-btn" title="New Template Preset">
-                ${iconSvg('add_circle_outline', 22)}
-              </button>
+    const headerActionsHtml = `
+      <button type="button" id="tmpl-del-group-btn" class="icon-btn" style="color:var(--md-error);" title="Delete Master Template Preset">
+        ${iconSvg('delete_outline', 20)}
+      </button>
+      <button type="button" id="tmpl-add-group-btn" class="icon-btn" title="New Template Preset">
+        ${iconSvg('add_circle_outline', 20)}
+      </button>
+    `;
+
+    const bodyHtml = `
+      <div class="page-padding">
+        <div class="card" style="padding:16px; margin-bottom:16px;">
+          <div class="form-field" style="margin-bottom:0;">
+            <label class="form-label">Select Master Template Preset</label>
+            <div class="input-wrap">
+              <span class="input-prefix">${iconSvg('copy_outlined', 18)}</span>
+              <select id="tmpl-group-select" class="input-el">
+                ${templateGroups.map((tg) => `<option value="${escapeHtml(tg.id)}" ${tg.id === selectedTemplateId ? 'selected' : ''}>${escapeHtml(tg.name)}</option>`).join('')}
+              </select>
             </div>
           </div>
-        </header>
+        </div>
 
-        <main class="main-content">
-          <div class="page-padding">
-            <div class="form-field">
-              <label class="form-label">Select Master Template Preset</label>
-              <div class="input-wrap">
-                <span class="input-prefix">${iconSvg('copy_outlined', 18)}</span>
-                <select id="tmpl-group-select" class="input-el">
-                  ${templateGroups.map((tg) => `<option value="${escapeHtml(tg.id)}" ${tg.id === selectedTemplateId ? 'selected' : ''}>${escapeHtml(tg.name)}</option>`).join('')}
-                </select>
-              </div>
-            </div>
+        <div class="section-header" style="padding-left:0; padding-right:0;">
+          <h2 class="section-title">Template Items (${templateItems.length})</h2>
+          <button type="button" id="tmpl-add-item-top" class="btn btn-text btn-sm">
+            ${iconSvg('add', 18)} Add Item
+          </button>
+        </div>
 
-            <div style="display:flex; align-items:center; justify-content:space-between; margin:8px 0;">
-              <strong style="font-size:16px;">Template Items (${templateItems.length})</strong>
-              <button type="button" id="tmpl-add-item-top" class="btn btn-text btn-sm">
-                ${iconSvg('add', 18)} Add Item
-              </button>
-            </div>
-            <div class="card-divider" style="margin:6px 0 12px;"></div>
-
-            ${templateItems.length === 0 ? `
-              <div class="empty-state">
-                <div>No items in this template.<br />Tap + Add Item to add master items.</div>
-              </div>
-            ` : `
-              <div style="display:flex; flex-direction:column; gap:8px;">
-                ${templateItems.map((item) => `
-                  <div class="card" style="padding:12px 14px; display:flex; align-items:center; gap:12px;">
-                    <div class="avatar sm">${categoryIconSvg(item.category, store.customIcons, 18)}</div>
-                    <div style="flex:1; min-width:0;">
-                      <div style="font-weight:600;">${escapeHtml(item.name)}</div>
-                      <div class="muted" style="font-size:12px;">
-                        Qty: ${item.quantity} &bull; ${escapeHtml(formatCurrency(item.plannedPrice))} &bull; ${escapeHtml(item.category)}
-                      </div>
-                    </div>
-                    <button type="button" class="icon-btn sm tmpl-del-item" data-id="${escapeHtml(item.id)}" data-name="${escapeHtml(item.name)}" style="color:var(--md-error);" title="Delete Item">
-                      ${iconSvg('delete_outline', 20)}
-                    </button>
+        ${templateItems.length === 0 ? `
+          <div class="empty-state" style="margin:8px 0;">
+            ${iconSvg('copy_outlined', 44)}
+            <div>No items in this template.<br />Tap "+ Add Template Item" to add master items.</div>
+          </div>
+        ` : `
+          <div class="responsive-grid-2" style="padding:0;">
+            ${templateItems.map((item) => `
+              <div class="card" style="padding:12px 14px; display:flex; align-items:center; gap:12px;">
+                <div class="avatar sm">${categoryIconSvg(item.category, store.customIcons, 18)}</div>
+                <div style="flex:1; min-width:0;">
+                  <div style="font-weight:700;">${escapeHtml(item.name)}</div>
+                  <div class="muted tabular-nums" style="font-size:12px;">
+                    Qty: ${item.quantity} &bull; ${escapeHtml(formatCurrency(item.plannedPrice))} &bull; ${escapeHtml(item.category)}
                   </div>
-                `).join('')}
+                </div>
+                <button type="button" class="icon-btn sm tmpl-del-item" data-id="${escapeHtml(item.id)}" data-name="${escapeHtml(item.name)}" style="color:var(--md-error);" title="Delete Item">
+                  ${iconSvg('delete_outline', 20)}
+                </button>
               </div>
-            `}
+            `).join('')}
           </div>
-        </main>
-
-        <button type="button" id="tmpl-fab" class="fab">
-          ${iconSvg('add', 20)} <span>Add Template Item</span>
-        </button>
+        `}
       </div>
     `;
 
-    container.querySelector('#tmpl-back-btn').addEventListener('click', () => navigate('home'));
+    const fabHtml = `
+      <button type="button" id="tmpl-fab" class="fab">
+        ${iconSvg('add', 20)} <span>Add Template Item</span>
+      </button>
+    `;
+
+    container.innerHTML = renderAppShell({
+      activeRoute: 'templates',
+      title: 'Manage Master Templates',
+      showBack: true,
+      backBtnId: 'tmpl-back-btn',
+      headerActionsHtml,
+      bodyHtml,
+      fabHtml,
+    });
+
+    bindAppShellEvents(container, { navigate });
+
     container.querySelector('#tmpl-group-select').addEventListener('change', (e) => {
       selectedTemplateId = e.target.value;
       paint();

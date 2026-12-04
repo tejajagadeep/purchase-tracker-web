@@ -95,6 +95,7 @@ class AppStore {
     this.hasPendingWrite = false;
     this._isSaving = false;
     this._saveTimer = null;
+    this._sessionEpoch = 0;
     this._listeners = new Set();
 
     // Theme
@@ -175,9 +176,11 @@ class AppStore {
       token: credentials.token.trim(),
     };
 
+    const epoch = ++this._sessionEpoch;
     const result = await validateAndInitLogin(clean, createEmptyRootSchema);
+    if (epoch !== this._sessionEpoch) return result;
     this.saveAuth(clean);
-    this.applyRawData(result.parsed, { saveCache: true });
+    this.applyRawData(result.parsed, { saveCache: true, replaceIcons: true });
     this.syncStatus = navigator.onLine ? 'synced' : 'offline';
     this.syncError = null;
     this.lastSyncedAt = new Date().toISOString();
@@ -187,6 +190,7 @@ class AppStore {
   }
 
   logout() {
+    this._sessionEpoch++;
     if (this._saveTimer) {
       clearTimeout(this._saveTimer);
       this._saveTimer = null;
@@ -199,8 +203,17 @@ class AppStore {
     this.customIcons = {};
     this.activeGroupId = null;
     this.activeSubGroupId = null;
+    this.searchQuery = '';
+    this.selectedCategory = CATEGORY_ALL;
+    this.statusFilter = 'all';
+    this.sortOption = 'name';
+    this.isSortAscending = true;
+    this.isSearching = false;
     this.hasPendingWrite = false;
+    this._isSaving = false;
+    this.syncStatus = 'synced';
     this.syncError = null;
+    this.lastSyncedAt = null;
     localStorage.clear();
     setCurrencySymbol('₹');
     this.themeMode = 'system';
@@ -256,6 +269,9 @@ class AppStore {
       return false;
     }
 
+    const epoch = this._sessionEpoch;
+    const authSnapshot = this.auth;
+
     if (!silent) {
       this.syncStatus = 'syncing';
       this.syncError = null;
@@ -263,10 +279,13 @@ class AppStore {
     }
 
     try {
-      const res = await fetchPurchasesFile(this.auth);
+      const res = await fetchPurchasesFile(authSnapshot);
+      if (epoch !== this._sessionEpoch || !this.auth) return false;
+
       if (!res.exists) {
         const initial = createEmptyRootSchema();
-        await savePurchasesFile(this.auth, initial, 'Initialize purchases.json');
+        await savePurchasesFile(authSnapshot, initial, 'Initialize purchases.json');
+        if (epoch !== this._sessionEpoch || !this.auth) return false;
         this.applyRawData(initial, { saveCache: true });
       } else {
         this.applyRawData(res.parsed, { saveCache: true });
@@ -278,6 +297,7 @@ class AppStore {
       this.notify();
       return true;
     } catch (err) {
+      if (epoch !== this._sessionEpoch || !this.auth) return false;
       this.syncStatus = navigator.onLine ? 'error' : 'offline';
       this.syncError = err.message || 'Failed to sync with GitHub.';
       this.notify();
@@ -327,6 +347,8 @@ class AppStore {
       return true;
     }
 
+    const epoch = this._sessionEpoch;
+    const authSnapshot = this.auth;
     this._isSaving = true;
     this.syncStatus = 'saving';
     this.syncError = null;
@@ -334,14 +356,16 @@ class AppStore {
 
     try {
       while (this.hasPendingWrite) {
+        if (epoch !== this._sessionEpoch || !this.auth) return false;
         this.hasPendingWrite = false;
         const jsonString = this.createBackupJsonString();
         await savePurchasesFile(
-          this.auth,
+          authSnapshot,
           jsonString,
           `Sync Purchase Tracker (${new Date().toISOString()})`
         );
       }
+      if (epoch !== this._sessionEpoch || !this.auth) return false;
       this.syncStatus = 'synced';
       this.syncError = null;
       this.lastSyncedAt = new Date().toISOString();
@@ -349,6 +373,7 @@ class AppStore {
       this.notify();
       return true;
     } catch (err) {
+      if (epoch !== this._sessionEpoch || !this.auth) return false;
       this.hasPendingWrite = true;
       this.syncStatus = navigator.onLine ? 'error' : 'offline';
       this.syncError = err.message || 'Failed to save to GitHub.';
@@ -359,11 +384,14 @@ class AppStore {
     }
   }
 
-  applyRawData(decoded, { saveCache = true } = {}) {
+  applyRawData(decoded, { saveCache = true, replaceIcons = false } = {}) {
     let newGroups = [];
     let newSubGroups = [];
     let newItems = [];
     let newCategories = [];
+    if (replaceIcons) {
+      this.customIcons = {};
+    }
 
     if (Array.isArray(decoded)) {
       newItems = decoded.filter((x) => x && typeof x === 'object').map(parsePurchaseItem);
@@ -1024,7 +1052,9 @@ class AppStore {
 
       newGroups.forEach((newG, i) => {
         const cleanName = newG.name.trim().toLowerCase();
-        const match = existingGroups.find((g) => g.name.trim().toLowerCase() === cleanName);
+        const match = existingGroups.find(
+          (g) => Boolean(g.isTemplate) === Boolean(newG.isTemplate) && g.name.trim().toLowerCase() === cleanName
+        );
         if (match) {
           groupIdMap[newG.id] = match.id;
         } else {
@@ -1090,7 +1120,7 @@ class AppStore {
       this.items = existingItems;
       this.categories = mergedCats;
     } else {
-      this.applyRawData(decoded, { saveCache: false });
+      this.applyRawData(decoded, { saveCache: false, replaceIcons: true });
     }
 
     this.scheduleSave({ immediate: true });
@@ -1178,7 +1208,7 @@ class AppStore {
     const idxDates = colIdx(['purchase dates', 'dates', 'datepurchased']);
     const idxNotes = colIdx(['notes']);
 
-    const newGroups = merge ? [...this.groups] : [createDefaultGroup()];
+    const newGroups = merge ? [...this.groups] : [];
     const newSubGroups = merge ? [...this.subGroups] : [];
     const newItems = merge ? [...this.items] : [];
     const catSet = new Set(merge ? this.categories : DEFAULT_CATEGORIES);
@@ -1188,8 +1218,15 @@ class AppStore {
 
     const ensureGroup = (groupName) => {
       const clean = (groupName || '').trim();
-      if (!clean) return newGroups[0].id;
-      const found = newGroups.find((g) => g.name.trim().toLowerCase() === clean.toLowerCase());
+      if (!clean) {
+        if (!newGroups.some((g) => !g.isTemplate)) {
+          newGroups.unshift(createDefaultGroup());
+        }
+        return newGroups.find((g) => !g.isTemplate).id;
+      }
+      const found = newGroups.find(
+        (g) => !g.isTemplate && g.name.trim().toLowerCase() === clean.toLowerCase()
+      );
       if (found) return found.id;
       const created = parsePurchaseGroup({
         id: `group_csv_${baseTs}_${counter++}`,

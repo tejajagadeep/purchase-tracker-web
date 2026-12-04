@@ -2,6 +2,7 @@ import { store } from './store.js';
 import { renderBackupView } from './ui/backupView.js';
 import { renderCalendarView } from './ui/calendarView.js';
 import { renderCategoriesView } from './ui/categoriesView.js';
+import { renderChartsView } from './ui/chartsView.js';
 import {
   bindAppShellEvents,
   renderAppShell,
@@ -76,6 +77,9 @@ function renderCurrentView() {
       break;
     case 'templates':
       renderTemplatesView(rootEl, { navigate });
+      break;
+    case 'charts':
+      renderChartsView(rootEl, { navigate });
       break;
     case 'categories':
       renderCategoriesView(rootEl, { navigate });

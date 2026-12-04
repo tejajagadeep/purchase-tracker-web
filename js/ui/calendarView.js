@@ -159,6 +159,8 @@ export function renderCalendarView(container, { navigate }) {
     const startingWeekday = jsDay === 0 ? 7 : jsDay;
     const totalCells = startingWeekday - 1 + daysInMonth;
     const { totalSpent, purchasesCount } = getMonthlyMetrics();
+    const yearly = store.getYearlyExpenseStats(focusedYear);
+    const monthSharePct = yearly.totalSpent > 0 ? Math.round((totalSpent / yearly.totalSpent) * 100) : 0;
     const dayPurchases = selectedDay ? getDayPurchases(selectedDay) : [];
 
     const bodyHtml = `
@@ -175,14 +177,26 @@ export function renderCalendarView(container, { navigate }) {
           </div>
 
           <div style="padding:4px 16px 10px;">
-            <div class="card" style="background:var(--md-primary-container); color:var(--md-on-primary-container); padding:16px; display:flex; align-items:center; justify-content:space-between; gap:12px;">
-              <div>
-                <div style="font-size:12.5px; font-weight:600;">Monthly Expenses</div>
-                <div class="tabular-nums" style="font-size:26px; font-weight:800; color:var(--md-primary);">${escapeHtml(formatCurrency(totalSpent))}</div>
+            <div class="card" style="background:var(--md-primary-container); color:var(--md-on-primary-container); padding:16px;">
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                <div>
+                  <div style="font-size:12.5px; font-weight:600;">Monthly Expenses</div>
+                  <div class="tabular-nums" style="font-size:26px; font-weight:800; color:var(--md-primary);">${escapeHtml(formatCurrency(totalSpent))}</div>
+                </div>
+                <div style="background:var(--md-surface-card); color:var(--md-on-surface); border-radius:12px; padding:8px 14px; text-align:center; box-shadow:var(--shadow-xs);">
+                  <div class="tabular-nums" style="font-size:17px; font-weight:800;">${purchasesCount}</div>
+                  <div style="font-size:11px; color:var(--md-outline);">Items Bought</div>
+                </div>
               </div>
-              <div style="background:var(--md-surface-card); color:var(--md-on-surface); border-radius:12px; padding:8px 14px; text-align:center; box-shadow:var(--shadow-xs);">
-                <div class="tabular-nums" style="font-size:17px; font-weight:800;">${purchasesCount}</div>
-                <div style="font-size:11px; color:var(--md-outline);">Items Bought</div>
+              <div style="margin-top:12px; padding-top:10px; border-top:1px solid rgba(46,125,50,0.18); display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; font-size:12.5px;">
+                <div>
+                  <span style="font-weight:600;">${focusedYear} Yearly Total:</span>
+                  <strong class="tabular-nums" style="color:var(--md-primary); margin-left:4px;">${escapeHtml(formatCurrency(yearly.totalSpent))}</strong>
+                  <span style="opacity:0.85;"> (${yearly.purchasesCount} bought${yearly.totalSpent > 0 ? ` &bull; ${monthSharePct}% this mo` : ''})</span>
+                </div>
+                <button type="button" id="cal-open-charts" class="btn btn-text btn-sm" style="padding:2px 8px; font-weight:700;">
+                  Charts ${iconSvg('chevron_right', 15)}
+                </button>
               </div>
             </div>
           </div>
@@ -270,6 +284,8 @@ export function renderCalendarView(container, { navigate }) {
     });
 
     bindAppShellEvents(container, { navigate });
+
+    container.querySelector('#cal-open-charts')?.addEventListener('click', () => navigate('charts'));
 
     container.querySelector('#cal-prev').addEventListener('click', () => {
       const prev = new Date(focusedYear, focusedMonth - 1, 1);

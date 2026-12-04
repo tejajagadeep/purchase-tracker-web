@@ -40,8 +40,9 @@ const NAV_ITEMS = [
   { id: 'home', label: 'Purchases', shortLabel: 'Home', icon: 'shopping_bag_outlined' },
   { id: 'calendar', label: 'Monthly Calendar', shortLabel: 'Calendar', icon: 'calendar_month' },
   { id: 'templates', label: 'Master Templates', shortLabel: 'Templates', icon: 'copy_outlined' },
-  { id: 'categories', label: 'Categories', shortLabel: 'Categories', icon: 'category_outlined' },
+  { id: 'charts', label: 'Charts & Analytics', shortLabel: 'Charts', icon: 'bar_chart' },
   { id: 'backup', label: 'Backup & Sync', shortLabel: 'Backup', icon: 'import_export' },
+  { id: 'categories', label: 'Categories', shortLabel: 'Categories', icon: 'category_outlined' },
   { id: 'guide', label: 'User Guide', shortLabel: 'Guide', icon: 'menu_book' },
 ];
 

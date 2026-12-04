@@ -336,6 +336,8 @@ export function renderHomeView(container, { navigate }) {
 
   function paint() {
     const displayedItems = store.getFilteredAndSortedItems();
+    const currentYear = new Date().getFullYear();
+    const yearlyStats = store.getYearlyExpenseStats(currentYear);
     const themeLabel =
       store.themeMode === 'dark'
         ? 'Theme: Dark'
@@ -504,6 +506,14 @@ export function renderHomeView(container, { navigate }) {
             <span class="summary-progress-pct tabular-nums">${Math.round(progress * 100)}%</span>
           </div>
         </section>
+
+        <button type="button" id="home-yearly-strip" class="yearly-strip" title="View Yearly Expenses &amp; Analytics">
+          <span class="yearly-strip-left">
+            ${iconSvg('insights', 16)}
+            <span><strong>${currentYear} Yearly Total:</strong> <span class="tabular-nums">${escapeHtml(formatCurrency(yearlyStats.totalSpent))}</span></span>
+          </span>
+          <span class="yearly-strip-right tabular-nums">${yearlyStats.purchasesCount} bought &bull; Charts ${iconSvg('chevron_right', 15)}</span>
+        </button>
       </div>
 
       <!-- Expandable Inline Search Bar -->
@@ -596,9 +606,15 @@ export function renderHomeView(container, { navigate }) {
     `;
 
     const fabHtml = `
-      <button type="button" id="home-fab" class="fab">
-        ${iconSvg('add', 20)}
-        <span>Add Purchase</span>
+      <button
+        type="button"
+        id="home-fab"
+        class="fab fab-icon"
+        title="Add Purchase"
+        aria-label="Add Purchase"
+        data-tooltip="Add Purchase"
+      >
+        ${iconSvg('add', 26)}
       </button>
     `;
 
@@ -746,6 +762,7 @@ export function renderHomeView(container, { navigate }) {
     container.querySelector('#sub-add-text-btn')?.addEventListener('click', () => openSubGroupDialog());
 
     container.querySelector('#summary-title-btn')?.addEventListener('click', openGroupDetailsModal);
+    container.querySelector('#home-yearly-strip')?.addEventListener('click', () => navigate('charts'));
     container.querySelector('#summary-edit-budget-btn')?.addEventListener('click', () => {
       if (activeSub) openSubGroupDialog({ existingSubGroup: activeSub });
       else if (activeGroup) openGroupDialog({ existingGroup: activeGroup });

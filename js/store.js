@@ -14,6 +14,7 @@ import {
   getItemActualTotal,
   getItemEffectiveTotal,
   getItemPurchasedQuantity,
+  getUnitPriceAt,
   isItemPurchased,
   sortPinnedAndCreated,
 } from './models.js';
@@ -535,12 +536,22 @@ class AppStore {
     return groupItems.filter((i) => i.subGroupId === activeSub.id);
   }
 
-  computeFinancialMetrics() {
-    const activeGroup = this.getActiveGroup();
-    const activeSub = this.getActiveSubGroup();
+  computeFinancialMetrics({ groupId = undefined, subGroupId = undefined } = {}) {
+    const activeGroup =
+      groupId !== undefined
+        ? this.groups.find((g) => g.id === groupId) || null
+        : this.getActiveGroup();
+    const activeSub =
+      groupId !== undefined
+        ? subGroupId
+          ? this.subGroups.find((sg) => sg.id === subGroupId && sg.groupId === activeGroup?.id) || null
+          : null
+        : this.getActiveSubGroup();
     const subGroups = activeGroup ? this.getSubGroupsForGroup(activeGroup.id) : [];
     const groupItems = activeGroup ? this.getGroupItems(activeGroup.id) : [];
-    const effectiveItems = this.getEffectiveGroupItems();
+    const effectiveItems = activeSub
+      ? groupItems.filter((i) => i.subGroupId === activeSub.id)
+      : groupItems;
 
     let itemsPlannedTotal = 0;
     let itemsPlannedRemaining = 0;
@@ -679,6 +690,93 @@ class AppStore {
     });
 
     return filtered;
+  }
+
+  getRegularItems() {
+    const templateIds = new Set(
+      this.groups.filter((g) => g.isTemplate).map((g) => g.id)
+    );
+    return this.items.filter((i) => !templateIds.has(i.groupId));
+  }
+
+  getAvailableExpenseYears({ groupId = null, subGroupId = null } = {}) {
+    const years = new Set([new Date().getFullYear()]);
+    for (const item of this.getRegularItems()) {
+      if (groupId && item.groupId !== groupId) continue;
+      if (subGroupId && item.subGroupId !== subGroupId) continue;
+      for (const ds of item.purchaseDates) {
+        const d = new Date(ds);
+        if (!Number.isNaN(d.getTime())) {
+          years.add(d.getFullYear());
+        }
+      }
+    }
+    return Array.from(years).sort((a, b) => b - a);
+  }
+
+  getYearlyExpenseStats(year = new Date().getFullYear(), { groupId = null, subGroupId = null } = {}) {
+    const monthly = Array.from({ length: 12 }, (_, m) => ({
+      month: m,
+      spent: 0,
+      count: 0,
+      cumulativeSpent: 0,
+    }));
+    const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const dayOfWeek = dayNames.map((label) => ({ label, spent: 0, count: 0 }));
+    const catMap = new Map();
+
+    let totalSpent = 0;
+    let purchasesCount = 0;
+
+    for (const item of this.getRegularItems()) {
+      if (groupId && item.groupId !== groupId) continue;
+      if (subGroupId && item.subGroupId !== subGroupId) continue;
+      for (let i = 0; i < item.purchaseDates.length; i++) {
+        const d = new Date(item.purchaseDates[i]);
+        if (Number.isNaN(d.getTime()) || d.getFullYear() !== year) continue;
+        const unitCost = getUnitPriceAt(item, i);
+        const m = d.getMonth();
+        const wd = d.getDay() === 0 ? 6 : d.getDay() - 1;
+
+        totalSpent += unitCost;
+        purchasesCount++;
+        monthly[m].spent += unitCost;
+        monthly[m].count++;
+        dayOfWeek[wd].spent += unitCost;
+        dayOfWeek[wd].count++;
+
+        const cat = item.category || 'Other';
+        const prev = catMap.get(cat) || { category: cat, spent: 0, count: 0 };
+        prev.spent += unitCost;
+        prev.count++;
+        catMap.set(cat, prev);
+      }
+    }
+
+    let running = 0;
+    for (const entry of monthly) {
+      running += entry.spent;
+      entry.cumulativeSpent = running;
+    }
+
+    const categoryTotals = Array.from(catMap.values()).sort((a, b) => b.spent - a.spent);
+    const activeMonths = monthly.filter((m) => m.spent > 0).length;
+    const peakMonth = monthly.reduce(
+      (best, cur) => (cur.spent > best.spent ? cur : best),
+      monthly[0]
+    );
+
+    return {
+      year,
+      totalSpent,
+      purchasesCount,
+      activeMonths,
+      avgActiveMonthSpent: activeMonths > 0 ? totalSpent / activeMonths : 0,
+      peakMonth,
+      monthly,
+      dayOfWeek,
+      categoryTotals,
+    };
   }
 
   // ---------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 export const APP_CONSTANTS = {
   appName: 'Purchase Tracker',
-  appVersion: '2.2.1',
-  appBuild: '1',
+  appVersion: '2.3.0',
+  appBuild: '2',
   get versionDisplay() {
     return `${this.appName} v${this.appVersion}`;
   },

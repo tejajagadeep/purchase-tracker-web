@@ -1,0 +1,1346 @@
+import {
+  APP_CONSTANTS,
+  CATEGORY_ALL,
+  DEFAULT_CATEGORIES,
+  sortCategoriesList,
+} from './constants.js';
+import { setCurrencySymbol, getCurrencySymbol } from './formatters.js';
+import {
+  parsePurchaseGroup,
+  parsePurchaseItem,
+  parseSubGroup,
+  serializePurchaseItem,
+  getItemPlannedTotal,
+  getItemActualTotal,
+  getItemEffectiveTotal,
+  getItemPurchasedQuantity,
+  isItemPurchased,
+  sortPinnedAndCreated,
+} from './models.js';
+import {
+  fetchPurchasesFile,
+  savePurchasesFile,
+  validateAndInitLogin,
+} from './githubStorage.js';
+
+const AUTH_STORAGE_KEY = 'pt_github_auth_v1';
+const DATA_CACHE_KEY = 'pt_cached_data_v1';
+const CURRENCY_KEY = 'app_currency_symbol_v1';
+const CUSTOM_ICONS_KEY = 'custom_category_icons_v1';
+const ACTIVE_GROUP_KEY = 'pt_active_group_id_v1';
+const THEME_KEY = 'pt_theme_mode_v1';
+const LAST_SYNC_KEY = 'pt_last_synced_at_v1';
+
+export function createDefaultGroup() {
+  return parsePurchaseGroup({
+    id: 'bike_touring',
+    name: 'Main Purchase Group',
+    description: 'Default purchase group',
+    iconName: 'folder_outlined',
+    targetBudget: null,
+    isTemplate: false,
+    isPinned: false,
+    createdAt: new Date().toISOString(),
+  });
+}
+
+export function createDefaultTemplateGroup() {
+  return parsePurchaseGroup({
+    id: 'template_general',
+    name: 'General Master Template',
+    description: 'Default master template',
+    iconName: 'copy_outlined',
+    isTemplate: true,
+    isPinned: false,
+    createdAt: new Date().toISOString(),
+  });
+}
+
+export function createEmptyRootSchema() {
+  return {
+    app: APP_CONSTANTS.appName,
+    version: APP_CONSTANTS.appVersion,
+    exportedAt: new Date().toISOString(),
+    groups: [createDefaultGroup()],
+    subGroups: [],
+    categories: sortCategoriesList(DEFAULT_CATEGORIES),
+    items: [],
+  };
+}
+
+class AppStore {
+  constructor() {
+    this.auth = null; // { owner, repo, token }
+    this.groups = []; // includes templates (isTemplate: true)
+    this.subGroups = [];
+    this.items = [];
+    this.categories = sortCategoriesList(DEFAULT_CATEGORIES);
+    this.customIcons = {};
+
+    this.activeGroupId = null;
+    this.activeSubGroupId = null;
+
+    // UI Filters
+    this.searchQuery = '';
+    this.selectedCategory = CATEGORY_ALL;
+    this.statusFilter = 'all'; // 'all' | 'pending' | 'purchased'
+    this.sortOption = 'name'; // 'name' | 'price' | 'category' | 'status'
+    this.isSortAscending = true;
+    this.isSearching = false;
+
+    // Sync state
+    this.syncStatus = 'synced'; // 'synced' | 'saving' | 'syncing' | 'error' | 'offline'
+    this.syncError = null;
+    this.lastSyncedAt = localStorage.getItem(LAST_SYNC_KEY) || null;
+    this.hasPendingWrite = false;
+    this._isSaving = false;
+    this._saveTimer = null;
+    this._listeners = new Set();
+
+    // Theme
+    this.themeMode = localStorage.getItem(THEME_KEY) || 'system'; // 'system' | 'light' | 'dark'
+
+    // Currency
+    const savedCurrency = localStorage.getItem(CURRENCY_KEY);
+    if (savedCurrency) {
+      setCurrencySymbol(savedCurrency);
+    }
+
+    window.addEventListener('online', () => {
+      if (this.auth) {
+        if (this.hasPendingWrite) {
+          this.flushToGitHub();
+        } else {
+          this.syncStatus = 'synced';
+          this.notify();
+        }
+      }
+    });
+
+    window.addEventListener('offline', () => {
+      if (this.auth) {
+        this.syncStatus = 'offline';
+        this.notify();
+      }
+    });
+  }
+
+  subscribe(fn) {
+    this._listeners.add(fn);
+    return () => this._listeners.delete(fn);
+  }
+
+  notify() {
+    this._listeners.forEach((fn) => {
+      try {
+        fn(this);
+      } catch (err) {
+        console.error('Store listener error:', err);
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // AUTHENTICATION & SESSION
+  // ---------------------------------------------------------------------------
+
+  loadSavedAuth() {
+    try {
+      const raw = localStorage.getItem(AUTH_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.owner && parsed.repo && parsed.token) {
+        this.auth = parsed;
+        return parsed;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  saveAuth(auth) {
+    this.auth = {
+      owner: auth.owner.trim(),
+      repo: auth.repo.trim(),
+      token: auth.token.trim(),
+    };
+    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(this.auth));
+  }
+
+  async login(credentials) {
+    const clean = {
+      owner: credentials.owner.trim(),
+      repo: credentials.repo.trim(),
+      token: credentials.token.trim(),
+    };
+
+    const result = await validateAndInitLogin(clean, createEmptyRootSchema);
+    this.saveAuth(clean);
+    this.applyRawData(result.parsed, { saveCache: true });
+    this.syncStatus = navigator.onLine ? 'synced' : 'offline';
+    this.syncError = null;
+    this.lastSyncedAt = new Date().toISOString();
+    localStorage.setItem(LAST_SYNC_KEY, this.lastSyncedAt);
+    this.notify();
+    return result;
+  }
+
+  logout() {
+    if (this._saveTimer) {
+      clearTimeout(this._saveTimer);
+      this._saveTimer = null;
+    }
+    this.auth = null;
+    this.groups = [];
+    this.subGroups = [];
+    this.items = [];
+    this.categories = sortCategoriesList(DEFAULT_CATEGORIES);
+    this.customIcons = {};
+    this.activeGroupId = null;
+    this.activeSubGroupId = null;
+    this.hasPendingWrite = false;
+    this.syncError = null;
+    localStorage.clear();
+    setCurrencySymbol('₹');
+    this.themeMode = 'system';
+    this.notify();
+  }
+
+  // ---------------------------------------------------------------------------
+  // DATA LOADING, CACHING & GITHUB SYNC
+  // ---------------------------------------------------------------------------
+
+  loadFromCache() {
+    try {
+      const savedIcons = localStorage.getItem(CUSTOM_ICONS_KEY);
+      if (savedIcons) {
+        this.customIcons = JSON.parse(savedIcons) || {};
+      }
+    } catch {
+      this.customIcons = {};
+    }
+
+    try {
+      const cachedRaw = localStorage.getItem(DATA_CACHE_KEY);
+      if (cachedRaw) {
+        const parsed = JSON.parse(cachedRaw);
+        this.applyRawData(parsed, { saveCache: false });
+        return true;
+      }
+    } catch {
+      // ignore corrupted cache
+    }
+    return false;
+  }
+
+  saveToCache() {
+    try {
+      const payload = this.buildExportObject();
+      localStorage.setItem(DATA_CACHE_KEY, JSON.stringify(payload));
+      localStorage.setItem(CUSTOM_ICONS_KEY, JSON.stringify(this.customIcons));
+      localStorage.setItem(CURRENCY_KEY, getCurrencySymbol());
+      if (this.activeGroupId) {
+        localStorage.setItem(ACTIVE_GROUP_KEY, this.activeGroupId);
+      }
+    } catch (err) {
+      console.warn('Cache write failed:', err);
+    }
+  }
+
+  async pullFromGitHub({ silent = false } = {}) {
+    if (!this.auth) return false;
+    if (!navigator.onLine) {
+      this.syncStatus = 'offline';
+      this.notify();
+      return false;
+    }
+
+    if (!silent) {
+      this.syncStatus = 'syncing';
+      this.syncError = null;
+      this.notify();
+    }
+
+    try {
+      const res = await fetchPurchasesFile(this.auth);
+      if (!res.exists) {
+        const initial = createEmptyRootSchema();
+        await savePurchasesFile(this.auth, initial, 'Initialize purchases.json');
+        this.applyRawData(initial, { saveCache: true });
+      } else {
+        this.applyRawData(res.parsed, { saveCache: true });
+      }
+      this.syncStatus = 'synced';
+      this.syncError = null;
+      this.lastSyncedAt = new Date().toISOString();
+      localStorage.setItem(LAST_SYNC_KEY, this.lastSyncedAt);
+      this.notify();
+      return true;
+    } catch (err) {
+      this.syncStatus = navigator.onLine ? 'error' : 'offline';
+      this.syncError = err.message || 'Failed to sync with GitHub.';
+      this.notify();
+      return false;
+    }
+  }
+
+  scheduleSave({ immediate = false } = {}) {
+    this.saveToCache();
+    if (!this.auth) return;
+
+    this.hasPendingWrite = true;
+    if (!navigator.onLine) {
+      this.syncStatus = 'offline';
+      this.notify();
+      return;
+    }
+
+    this.syncStatus = 'saving';
+    this.syncError = null;
+    this.notify();
+
+    if (this._saveTimer) {
+      clearTimeout(this._saveTimer);
+      this._saveTimer = null;
+    }
+
+    if (immediate) {
+      this.flushToGitHub();
+    } else {
+      this._saveTimer = setTimeout(() => {
+        this._saveTimer = null;
+        this.flushToGitHub();
+      }, 450);
+    }
+  }
+
+  async flushToGitHub() {
+    if (!this.auth) return true;
+    if (!navigator.onLine) {
+      this.syncStatus = 'offline';
+      this.notify();
+      return false;
+    }
+    if (this._isSaving) {
+      // Another flush is running; hasPendingWrite remains true so it will re-run
+      return true;
+    }
+
+    this._isSaving = true;
+    this.syncStatus = 'saving';
+    this.syncError = null;
+    this.notify();
+
+    try {
+      while (this.hasPendingWrite) {
+        this.hasPendingWrite = false;
+        const jsonString = this.createBackupJsonString();
+        await savePurchasesFile(
+          this.auth,
+          jsonString,
+          `Sync Purchase Tracker (${new Date().toISOString()})`
+        );
+      }
+      this.syncStatus = 'synced';
+      this.syncError = null;
+      this.lastSyncedAt = new Date().toISOString();
+      localStorage.setItem(LAST_SYNC_KEY, this.lastSyncedAt);
+      this.notify();
+      return true;
+    } catch (err) {
+      this.hasPendingWrite = true;
+      this.syncStatus = navigator.onLine ? 'error' : 'offline';
+      this.syncError = err.message || 'Failed to save to GitHub.';
+      this.notify();
+      return false;
+    } finally {
+      this._isSaving = false;
+    }
+  }
+
+  applyRawData(decoded, { saveCache = true } = {}) {
+    let newGroups = [];
+    let newSubGroups = [];
+    let newItems = [];
+    let newCategories = [];
+
+    if (Array.isArray(decoded)) {
+      newItems = decoded.filter((x) => x && typeof x === 'object').map(parsePurchaseItem);
+    } else if (decoded && typeof decoded === 'object') {
+      if (Array.isArray(decoded.groups)) {
+        newGroups = decoded.groups.filter((x) => x && typeof x === 'object').map(parsePurchaseGroup);
+      }
+      if (Array.isArray(decoded.subGroups)) {
+        newSubGroups = decoded.subGroups.filter((x) => x && typeof x === 'object').map(parseSubGroup);
+      }
+      if (Array.isArray(decoded.items)) {
+        newItems = decoded.items.filter((x) => x && typeof x === 'object').map(parsePurchaseItem);
+      }
+      if (Array.isArray(decoded.categories)) {
+        newCategories = decoded.categories.map((c) => String(c)).filter(Boolean);
+      }
+      if (decoded.customCategoryIcons && typeof decoded.customCategoryIcons === 'object') {
+        this.customIcons = { ...this.customIcons, ...decoded.customCategoryIcons };
+      }
+      if (decoded.currencySymbol && typeof decoded.currencySymbol === 'string') {
+        setCurrencySymbol(decoded.currencySymbol);
+      }
+    }
+
+    // Ensure at least one regular group exists
+    if (!newGroups.some((g) => !g.isTemplate)) {
+      newGroups.unshift(createDefaultGroup());
+    }
+
+    // Merge categories with defaults (exact behavior of CategoryManager.loadCategories)
+    const mergedCats = new Set([...DEFAULT_CATEGORIES, ...newCategories]);
+    this.categories = sortCategoriesList(Array.from(mergedCats));
+
+    this.groups = newGroups;
+    this.subGroups = newSubGroups;
+    this.items = newItems;
+
+    // Pick active group
+    const savedActiveGroupId = this.activeGroupId || localStorage.getItem(ACTIVE_GROUP_KEY);
+    const regularGroups = this.getRegularGroups();
+    const matchedGroup = regularGroups.find((g) => g.id === savedActiveGroupId);
+    this.activeGroupId = matchedGroup ? matchedGroup.id : regularGroups[0]?.id || null;
+
+    // Validate active sub-group
+    if (this.activeSubGroupId) {
+      const validSub = this.subGroups.find(
+        (sg) => sg.id === this.activeSubGroupId && sg.groupId === this.activeGroupId
+      );
+      if (!validSub) this.activeSubGroupId = null;
+    }
+
+    if (saveCache) {
+      this.saveToCache();
+    }
+  }
+
+  buildExportObject() {
+    return {
+      app: APP_CONSTANTS.appName,
+      version: APP_CONSTANTS.appVersion,
+      exportedAt: new Date().toISOString(),
+      groups: this.groups.map((g) => parsePurchaseGroup(g)),
+      subGroups: this.subGroups.map((sg) => parseSubGroup(sg)),
+      categories: [...this.categories],
+      ...(Object.keys(this.customIcons).length > 0 ? { customCategoryIcons: { ...this.customIcons } } : {}),
+      ...(getCurrencySymbol() !== '₹' ? { currencySymbol: getCurrencySymbol() } : {}),
+      items: this.items.map((i) => serializePurchaseItem(i)),
+    };
+  }
+
+  createBackupJsonString() {
+    return JSON.stringify(this.buildExportObject(), null, 2);
+  }
+
+  // ---------------------------------------------------------------------------
+  // GETTERS & CALCULATIONS
+  // ---------------------------------------------------------------------------
+
+  getRegularGroups() {
+    return sortPinnedAndCreated(this.groups.filter((g) => !g.isTemplate));
+  }
+
+  getTemplateGroups() {
+    let templates = this.groups.filter((g) => g.isTemplate);
+    if (templates.length === 0) {
+      const def = createDefaultTemplateGroup();
+      this.groups.push(def);
+      templates = [def];
+      this.scheduleSave();
+    }
+    return templates;
+  }
+
+  getTemplateItems(templateGroupId = null) {
+    const tGroups = this.getTemplateGroups();
+    const tGroupIds = new Set(tGroups.map((g) => g.id));
+    const raw = this.items.filter((i) => tGroupIds.has(i.groupId));
+
+    const uniqueMap = new Map();
+    for (const item of raw) {
+      const key = `${item.groupId}_${item.name.trim().toLowerCase()}_${item.plannedPrice}`;
+      if (!uniqueMap.has(key)) {
+        uniqueMap.set(key, item);
+      }
+    }
+    const deduped = Array.from(uniqueMap.values());
+    if (templateGroupId) {
+      return deduped.filter((i) => i.groupId === templateGroupId);
+    }
+    return deduped;
+  }
+
+  getActiveGroup() {
+    const regular = this.getRegularGroups();
+    return regular.find((g) => g.id === this.activeGroupId) || regular[0] || null;
+  }
+
+  getSubGroupsForGroup(groupId) {
+    return sortPinnedAndCreated(this.subGroups.filter((sg) => sg.groupId === groupId));
+  }
+
+  getActiveSubGroup() {
+    if (!this.activeSubGroupId || !this.activeGroupId) return null;
+    return (
+      this.subGroups.find(
+        (sg) => sg.id === this.activeSubGroupId && sg.groupId === this.activeGroupId
+      ) || null
+    );
+  }
+
+  getGroupItems(groupId) {
+    return this.items.filter((i) => i.groupId === groupId);
+  }
+
+  getEffectiveGroupItems() {
+    const activeGroup = this.getActiveGroup();
+    if (!activeGroup) return [];
+    const groupItems = this.getGroupItems(activeGroup.id);
+    const activeSub = this.getActiveSubGroup();
+    if (!activeSub) return groupItems;
+    return groupItems.filter((i) => i.subGroupId === activeSub.id);
+  }
+
+  computeFinancialMetrics() {
+    const activeGroup = this.getActiveGroup();
+    const activeSub = this.getActiveSubGroup();
+    const subGroups = activeGroup ? this.getSubGroupsForGroup(activeGroup.id) : [];
+    const groupItems = activeGroup ? this.getGroupItems(activeGroup.id) : [];
+    const effectiveItems = this.getEffectiveGroupItems();
+
+    let itemsPlannedTotal = 0;
+    let itemsPlannedRemaining = 0;
+    let unplannedSpent = 0;
+    let itemsOverSpentTotal = 0;
+    let itemsSavedTotal = 0;
+    let totalActualSpent = 0;
+    let totalSaved = 0;
+    let purchasedCount = 0;
+
+    for (const item of effectiveItems) {
+      const planned = getItemPlannedTotal(item);
+      const actual = getItemActualTotal(item);
+      const purchasedQty = getItemPurchasedQuantity(item);
+      const completed = Boolean(item.isCompleted);
+      const hasAnyBought = purchasedQty > 0 || completed;
+
+      itemsPlannedTotal += planned;
+
+      if (!completed) {
+        const unboughtQty = item.quantity - purchasedQty;
+        if (unboughtQty > 0) {
+          itemsPlannedRemaining += unboughtQty * item.plannedPrice;
+        }
+      }
+
+      if (hasAnyBought) {
+        purchasedCount++;
+        totalActualSpent += actual;
+
+        if (planned === 0 && actual > 0) {
+          unplannedSpent += actual;
+        }
+        if (actual > planned) {
+          itemsOverSpentTotal += actual - planned;
+        }
+      }
+
+      if (isItemPurchased(item)) {
+        totalSaved += planned - actual;
+        if (planned > actual) {
+          itemsSavedTotal += planned - actual;
+        }
+      }
+    }
+
+    let effectiveGroupBudget = itemsPlannedTotal;
+    if (activeSub) {
+      if (activeSub.targetBudget != null && activeSub.targetBudget > 0) {
+        effectiveGroupBudget = activeSub.targetBudget;
+      } else {
+        effectiveGroupBudget = itemsPlannedTotal;
+      }
+    } else if (activeGroup) {
+      if (activeGroup.targetBudget != null && activeGroup.targetBudget > 0) {
+        effectiveGroupBudget = activeGroup.targetBudget;
+      } else if (subGroups.length > 0) {
+        let totalBudget = 0;
+        for (const sg of subGroups) {
+          const sgItems = groupItems.filter((i) => i.subGroupId === sg.id);
+          const sgPlanned = sgItems.reduce((s, i) => s + getItemPlannedTotal(i), 0);
+          totalBudget +=
+            sg.targetBudget != null && sg.targetBudget > 0 ? sg.targetBudget : sgPlanned;
+        }
+        const unassignedPlanned = groupItems
+          .filter((i) => !i.subGroupId)
+          .reduce((s, i) => s + getItemPlannedTotal(i), 0);
+        effectiveGroupBudget = totalBudget + unassignedPlanned;
+      }
+    }
+
+    const remainingBudget = effectiveGroupBudget - totalActualSpent;
+
+    return {
+      itemsPlannedTotal,
+      itemsPlannedRemaining,
+      unplannedSpent,
+      itemsOverSpentTotal,
+      itemsSavedTotal,
+      effectiveGroupBudget,
+      totalActualSpent,
+      totalSaved,
+      remainingBudget,
+      purchasedCount,
+      totalCount: effectiveItems.length,
+    };
+  }
+
+  getFilteredAndSortedItems() {
+    const effective = this.getEffectiveGroupItems();
+    const q = this.searchQuery.trim().toLowerCase();
+
+    const filtered = effective.filter((item) => {
+      if (q) {
+        const matchName = item.name.toLowerCase().includes(q);
+        const matchCat = item.category.toLowerCase().includes(q);
+        const matchNotes = item.notes && item.notes.toLowerCase().includes(q);
+        if (!matchName && !matchCat && !matchNotes) return false;
+      }
+
+      if (this.selectedCategory !== CATEGORY_ALL && item.category !== this.selectedCategory) {
+        return false;
+      }
+
+      const itemBought = getItemPurchasedQuantity(item) > 0 || Boolean(item.isCompleted);
+      if (this.statusFilter === 'purchased' && !itemBought) return false;
+      if (this.statusFilter === 'pending' && itemBought) return false;
+
+      return true;
+    });
+
+    filtered.sort((a, b) => {
+      let comp = 0;
+      switch (this.sortOption) {
+        case 'name':
+          comp = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+          break;
+        case 'price':
+          comp = getItemEffectiveTotal(a) - getItemEffectiveTotal(b);
+          break;
+        case 'status': {
+          const aDone = isItemPurchased(a);
+          const bDone = isItemPurchased(b);
+          if (aDone === bDone) {
+            comp = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+          } else {
+            comp = aDone ? 1 : -1;
+          }
+          break;
+        }
+        case 'category':
+          comp = a.category.toLowerCase().localeCompare(b.category.toLowerCase());
+          break;
+      }
+      return this.isSortAscending ? comp : -comp;
+    });
+
+    return filtered;
+  }
+
+  // ---------------------------------------------------------------------------
+  // MUTATIONS
+  // ---------------------------------------------------------------------------
+
+  selectGroup(groupId) {
+    this.activeGroupId = groupId;
+    this.activeSubGroupId = null;
+    localStorage.setItem(ACTIVE_GROUP_KEY, groupId);
+    this.notify();
+  }
+
+  selectSubGroup(subGroupId) {
+    this.activeSubGroupId = subGroupId;
+    this.notify();
+  }
+
+  addGroup({ name, description, targetBudget }) {
+    const newGroup = parsePurchaseGroup({
+      id: Date.now().toString(),
+      name: name.trim(),
+      description: description?.trim() || null,
+      targetBudget: targetBudget ?? null,
+      isTemplate: false,
+      isPinned: false,
+      createdAt: new Date().toISOString(),
+    });
+    this.groups.push(newGroup);
+    this.activeGroupId = newGroup.id;
+    this.activeSubGroupId = null;
+    this.scheduleSave();
+    this.notify();
+    return newGroup;
+  }
+
+  updateGroup(groupId, patch) {
+    const idx = this.groups.findIndex((g) => g.id === groupId);
+    if (idx === -1) return null;
+    this.groups[idx] = parsePurchaseGroup({ ...this.groups[idx], ...patch });
+    this.scheduleSave();
+    this.notify();
+    return this.groups[idx];
+  }
+
+  togglePinGroup(groupId) {
+    const group = this.groups.find((g) => g.id === groupId);
+    if (!group) return null;
+    return this.updateGroup(groupId, { isPinned: !group.isPinned });
+  }
+
+  deleteGroup(groupId) {
+    this.groups = this.groups.filter((g) => g.id !== groupId);
+    this.items = this.items.filter((i) => i.groupId !== groupId);
+    this.subGroups = this.subGroups.filter((sg) => sg.groupId !== groupId);
+
+    if (this.activeGroupId === groupId) {
+      const reg = this.getRegularGroups();
+      this.activeGroupId = reg[0]?.id || null;
+      this.activeSubGroupId = null;
+    }
+    this.scheduleSave();
+    this.notify();
+  }
+
+  moveGroupToParent(sourceGroupId, targetGroupId) {
+    const source = this.groups.find((g) => g.id === sourceGroupId);
+    const target = this.groups.find((g) => g.id === targetGroupId);
+    if (!source || !target) return;
+
+    const newSub = parseSubGroup({
+      id: source.id,
+      groupId: targetGroupId,
+      name: source.name,
+      targetBudget: source.targetBudget,
+      isPinned: false,
+      createdAt: new Date().toISOString(),
+    });
+    this.subGroups.push(newSub);
+
+    this.items = this.items.map((item) => {
+      if (item.groupId === sourceGroupId) {
+        return parsePurchaseItem({
+          ...item,
+          groupId: targetGroupId,
+          subGroupId: newSub.id,
+        });
+      }
+      return item;
+    });
+
+    this.groups = this.groups.filter((g) => g.id !== sourceGroupId);
+    this.activeGroupId = targetGroupId;
+    this.activeSubGroupId = null;
+    this.scheduleSave();
+    this.notify();
+  }
+
+  addSubGroup({ groupId, name, targetBudget }) {
+    const newSg = parseSubGroup({
+      id: Date.now().toString(),
+      groupId,
+      name: name.trim(),
+      targetBudget: targetBudget ?? null,
+      isPinned: false,
+      createdAt: new Date().toISOString(),
+    });
+    this.subGroups.push(newSg);
+    this.activeSubGroupId = newSg.id;
+    this.scheduleSave();
+    this.notify();
+    return newSg;
+  }
+
+  updateSubGroup(subGroupId, patch) {
+    const idx = this.subGroups.findIndex((sg) => sg.id === subGroupId);
+    if (idx === -1) return null;
+    this.subGroups[idx] = parseSubGroup({ ...this.subGroups[idx], ...patch });
+    this.scheduleSave();
+    this.notify();
+    return this.subGroups[idx];
+  }
+
+  togglePinSubGroup(subGroupId) {
+    const sg = this.subGroups.find((s) => s.id === subGroupId);
+    if (!sg) return null;
+    return this.updateSubGroup(subGroupId, { isPinned: !sg.isPinned });
+  }
+
+  deleteSubGroup(subGroupId) {
+    this.subGroups = this.subGroups.filter((sg) => sg.id !== subGroupId);
+    this.items = this.items.filter((i) => i.subGroupId !== subGroupId);
+    if (this.activeSubGroupId === subGroupId) {
+      this.activeSubGroupId = null;
+    }
+    this.scheduleSave();
+    this.notify();
+  }
+
+  upsertItem(itemData, existingId = null) {
+    const normalized = parsePurchaseItem(itemData);
+    if (existingId) {
+      const idx = this.items.findIndex((i) => i.id === existingId);
+      if (idx !== -1) {
+        this.items[idx] = normalized;
+      } else {
+        this.items.push(normalized);
+      }
+    } else {
+      this.items.push(normalized);
+    }
+    this.scheduleSave();
+    this.notify();
+    return normalized;
+  }
+
+  deleteItem(itemId) {
+    this.items = this.items.filter((i) => i.id !== itemId);
+    this.scheduleSave();
+    this.notify();
+  }
+
+  toggleItemPurchased(itemId) {
+    const idx = this.items.findIndex((i) => i.id === itemId);
+    if (idx === -1) return;
+    const item = this.items[idx];
+    const isNowPurchased = !isItemPurchased(item);
+    let newDates = [...item.purchaseDates];
+    if (isNowPurchased && newDates.length === 0) {
+      const nowIso = new Date().toISOString();
+      newDates = Array.from({ length: item.quantity }, () => nowIso);
+    }
+    this.items[idx] = parsePurchaseItem({
+      ...item,
+      purchaseDates: newDates,
+      isCompleted: isNowPurchased,
+      isPurchased: isNowPurchased,
+    });
+    this.scheduleSave();
+    this.notify();
+  }
+
+  addUnitBoughtToday(itemId) {
+    const idx = this.items.findIndex((i) => i.id === itemId);
+    if (idx === -1) return null;
+    const item = this.items[idx];
+    if (isItemPurchased(item) || getItemPurchasedQuantity(item) >= item.quantity) {
+      return null;
+    }
+    const newDates = [...item.purchaseDates, new Date().toISOString()];
+    const allUnitsDone = newDates.length >= item.quantity;
+    this.items[idx] = parsePurchaseItem({
+      ...item,
+      purchaseDates: newDates,
+      isCompleted: allUnitsDone ? true : item.isCompleted,
+    });
+    this.scheduleSave();
+    this.notify();
+    return this.items[idx];
+  }
+
+  // Templates
+  addTemplateGroup(name) {
+    const newGroup = parsePurchaseGroup({
+      id: `template_${Date.now()}`,
+      name: name.trim(),
+      description: 'Custom master template',
+      isTemplate: true,
+      createdAt: new Date().toISOString(),
+    });
+    this.groups.push(newGroup);
+    this.scheduleSave();
+    this.notify();
+    return newGroup;
+  }
+
+  addTemplateItem(templateGroupId, itemData) {
+    const newItem = parsePurchaseItem({
+      id: `${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      groupId: templateGroupId,
+      name: itemData.name.trim(),
+      quantity: itemData.quantity,
+      plannedPrice: itemData.plannedPrice,
+      category: itemData.category,
+      notes: itemData.notes?.trim() || null,
+    });
+    this.items.push(newItem);
+    this.scheduleSave();
+    this.notify();
+    return newItem;
+  }
+
+  copyTemplateItemsToGroup(itemsToCopy, targetGroupId, targetSubGroupId) {
+    const existingNames = new Set(
+      this.items
+        .filter((i) => i.groupId === targetGroupId && (i.subGroupId ?? null) === (targetSubGroupId ?? null))
+        .map((i) => i.name.trim().toLowerCase())
+    );
+
+    const nonDuplicates = itemsToCopy.filter(
+      (item) => !existingNames.has(item.name.trim().toLowerCase())
+    );
+    const skippedCount = itemsToCopy.length - nonDuplicates.length;
+
+    const baseTs = Date.now();
+    const addedIds = [];
+    const copied = nonDuplicates.map((item, idx) => {
+      const id = `${baseTs}_${idx}_${Math.floor(Math.random() * 1000)}`;
+      addedIds.push(id);
+      return parsePurchaseItem({
+        ...item,
+        id,
+        groupId: targetGroupId,
+        subGroupId: targetSubGroupId ?? null,
+        purchaseDates: [],
+        unitActualPrices: [],
+        actualPrice: null,
+        isCompleted: false,
+        isPurchased: false,
+      });
+    });
+
+    if (copied.length > 0) {
+      this.items.push(...copied);
+      this.scheduleSave();
+      this.notify();
+    }
+
+    return { addedIds, copiedCount: copied.length, skippedCount };
+  }
+
+  removeItemsByIds(ids) {
+    const idSet = new Set(ids);
+    this.items = this.items.filter((i) => !idSet.has(i.id));
+    this.scheduleSave();
+    this.notify();
+  }
+
+  // Categories
+  setCategories(updatedCategories, oldName = null, newName = null) {
+    this.categories = [...updatedCategories];
+    if (oldName && newName) {
+      this.items = this.items.map((item) =>
+        item.category === oldName ? parsePurchaseItem({ ...item, category: newName }) : item
+      );
+      if (this.customIcons[oldName] && !this.customIcons[newName]) {
+        this.customIcons[newName] = this.customIcons[oldName];
+      }
+    }
+    if (this.selectedCategory !== CATEGORY_ALL && !this.categories.includes(this.selectedCategory)) {
+      this.selectedCategory = CATEGORY_ALL;
+    }
+    this.scheduleSave();
+    this.notify();
+  }
+
+  setCategoryIcon(category, iconKey) {
+    this.customIcons[category] = iconKey;
+    localStorage.setItem(CUSTOM_ICONS_KEY, JSON.stringify(this.customIcons));
+    this.scheduleSave();
+    this.notify();
+  }
+
+  // Settings
+  setCurrency(symbol) {
+    setCurrencySymbol(symbol);
+    localStorage.setItem(CURRENCY_KEY, symbol);
+    this.scheduleSave();
+    this.notify();
+  }
+
+  setThemeMode(mode) {
+    this.themeMode = mode;
+    localStorage.setItem(THEME_KEY, mode);
+    this.notify();
+  }
+
+  // ---------------------------------------------------------------------------
+  // BACKUP & RESTORE (JSON & CSV)
+  // ---------------------------------------------------------------------------
+
+  restoreFromRawJson(jsonString, { merge = false } = {}) {
+    let decoded;
+    try {
+      decoded = JSON.parse(jsonString);
+    } catch {
+      return false;
+    }
+
+    let newGroups = [];
+    let newSubGroups = [];
+    let newItems = [];
+    let newCategories = [];
+
+    if (Array.isArray(decoded)) {
+      newItems = decoded.filter((x) => x && typeof x === 'object').map(parsePurchaseItem);
+    } else if (decoded && typeof decoded === 'object') {
+      if (Array.isArray(decoded.groups)) {
+        newGroups = decoded.groups.filter((x) => x && typeof x === 'object').map(parsePurchaseGroup);
+      }
+      if (Array.isArray(decoded.subGroups)) {
+        newSubGroups = decoded.subGroups.filter((x) => x && typeof x === 'object').map(parseSubGroup);
+      }
+      if (Array.isArray(decoded.items)) {
+        newItems = decoded.items.filter((x) => x && typeof x === 'object').map(parsePurchaseItem);
+      }
+      if (Array.isArray(decoded.categories)) {
+        newCategories = decoded.categories.map((c) => String(c)).filter(Boolean);
+      }
+    } else {
+      return false;
+    }
+
+    if (
+      newGroups.length === 0 &&
+      newSubGroups.length === 0 &&
+      newItems.length === 0 &&
+      newCategories.length === 0
+    ) {
+      return false;
+    }
+
+    if (merge) {
+      const existingGroups = [...this.groups];
+      const existingSubGroups = [...this.subGroups];
+      const existingItems = [...this.items];
+      const existingCategories = [...this.categories];
+
+      const groupIdMap = {};
+      const baseTs = Date.now();
+
+      newGroups.forEach((newG, i) => {
+        const cleanName = newG.name.trim().toLowerCase();
+        const match = existingGroups.find((g) => g.name.trim().toLowerCase() === cleanName);
+        if (match) {
+          groupIdMap[newG.id] = match.id;
+        } else {
+          const fresh = parsePurchaseGroup({
+            ...newG,
+            id: `group_${baseTs}_${i}`,
+          });
+          existingGroups.push(fresh);
+          groupIdMap[newG.id] = fresh.id;
+        }
+      });
+
+      const subGroupIdMap = {};
+      newSubGroups.forEach((newSg, i) => {
+        const cleanName = newSg.name.trim().toLowerCase();
+        const targetGroupId = groupIdMap[newSg.groupId] || newSg.groupId;
+        const match = existingSubGroups.find(
+          (sg) => sg.groupId === targetGroupId && sg.name.trim().toLowerCase() === cleanName
+        );
+        if (match) {
+          subGroupIdMap[newSg.id] = match.id;
+        } else {
+          const fresh = parseSubGroup({
+            ...newSg,
+            id: `subgroup_${baseTs}_${i}`,
+            groupId: targetGroupId,
+          });
+          existingSubGroups.push(fresh);
+          subGroupIdMap[newSg.id] = fresh.id;
+        }
+      });
+
+      const existingKeys = new Set(
+        existingItems.map(
+          (i) => `${i.groupId}_${i.subGroupId ?? 'null'}_${i.name.trim().toLowerCase()}`
+        )
+      );
+
+      newItems.forEach((newItem, i) => {
+        const targetGroupId = groupIdMap[newItem.groupId] || newItem.groupId;
+        const targetSubGroupId = newItem.subGroupId
+          ? subGroupIdMap[newItem.subGroupId] || newItem.subGroupId
+          : null;
+        const key = `${targetGroupId}_${targetSubGroupId ?? 'null'}_${newItem.name.trim().toLowerCase()}`;
+        if (!existingKeys.has(key)) {
+          const fresh = parsePurchaseItem({
+            ...newItem,
+            id: `item_${baseTs}_${i}`,
+            groupId: targetGroupId,
+            subGroupId: targetSubGroupId,
+          });
+          existingItems.push(fresh);
+          existingKeys.add(key);
+        }
+      });
+
+      const mergedCats = sortCategoriesList(
+        Array.from(new Set([...existingCategories, ...newCategories]))
+      );
+
+      this.groups = existingGroups;
+      this.subGroups = existingSubGroups;
+      this.items = existingItems;
+      this.categories = mergedCats;
+    } else {
+      this.applyRawData(decoded, { saveCache: false });
+    }
+
+    this.scheduleSave({ immediate: true });
+    this.notify();
+    return true;
+  }
+
+  createCsvString() {
+    const headers = [
+      'Group',
+      'SubGroup',
+      'Item Name',
+      'Category',
+      'Quantity',
+      'Planned Price',
+      'Planned Total',
+      'Purchased Qty',
+      'Actual Price',
+      'Actual Total',
+      'Status',
+      'Purchase Dates',
+      'Notes',
+    ];
+
+    const escapeCsv = (val) => {
+      const str = val === null || val === undefined ? '' : String(val);
+      if (/[",\n\r]/.test(str)) {
+        return `"${str.replace(/"/g, '""')}"`;
+      }
+      return str;
+    };
+
+    const groupMap = new Map(this.groups.map((g) => [g.id, g.name]));
+    const subMap = new Map(this.subGroups.map((sg) => [sg.id, sg.name]));
+
+    const rows = this.items.map((item) => {
+      const groupName = groupMap.get(item.groupId) || item.groupId;
+      const subName = item.subGroupId ? subMap.get(item.subGroupId) || '' : '';
+      const purchasedQty = getItemPurchasedQuantity(item);
+      const status = isItemPurchased(item)
+        ? 'Purchased'
+        : purchasedQty > 0
+        ? `Partial (${purchasedQty}/${item.quantity})`
+        : 'Pending';
+      return [
+        groupName,
+        subName,
+        item.name,
+        item.category,
+        item.quantity,
+        item.plannedPrice,
+        getItemPlannedTotal(item),
+        purchasedQty,
+        item.actualPrice ?? '',
+        getItemActualTotal(item),
+        status,
+        item.purchaseDates.join('; '),
+        item.notes ?? '',
+      ]
+        .map(escapeCsv)
+        .join(',');
+    });
+
+    return '\uFEFF' + [headers.map(escapeCsv).join(','), ...rows].join('\r\n');
+  }
+
+  importFromCsv(csvText, { merge = true } = {}) {
+    const cleanText = csvText.replace(/^\uFEFF/, '');
+    const rows = parseCsvRows(cleanText);
+    if (rows.length < 2) return false;
+
+    const header = rows[0].map((h) => h.trim().toLowerCase());
+    const colIdx = (names) => header.findIndex((h) => names.includes(h));
+
+    const idxName = colIdx(['item name', 'name', 'item']);
+    if (idxName === -1) return false;
+
+    const idxGroup = colIdx(['group', 'group name']);
+    const idxSub = colIdx(['subgroup', 'sub-group', 'month']);
+    const idxCat = colIdx(['category']);
+    const idxQty = colIdx(['quantity', 'qty']);
+    const idxPlanned = colIdx(['planned price', 'price']);
+    const idxActual = colIdx(['actual price']);
+    const idxStatus = colIdx(['status']);
+    const idxDates = colIdx(['purchase dates', 'dates', 'datepurchased']);
+    const idxNotes = colIdx(['notes']);
+
+    const newGroups = merge ? [...this.groups] : [createDefaultGroup()];
+    const newSubGroups = merge ? [...this.subGroups] : [];
+    const newItems = merge ? [...this.items] : [];
+    const catSet = new Set(merge ? this.categories : DEFAULT_CATEGORIES);
+
+    const baseTs = Date.now();
+    let counter = 0;
+
+    const ensureGroup = (groupName) => {
+      const clean = (groupName || '').trim();
+      if (!clean) return newGroups[0].id;
+      const found = newGroups.find((g) => g.name.trim().toLowerCase() === clean.toLowerCase());
+      if (found) return found.id;
+      const created = parsePurchaseGroup({
+        id: `group_csv_${baseTs}_${counter++}`,
+        name: clean,
+        createdAt: new Date().toISOString(),
+      });
+      newGroups.push(created);
+      return created.id;
+    };
+
+    const ensureSubGroup = (groupId, subName) => {
+      const clean = (subName || '').trim();
+      if (!clean) return null;
+      const found = newSubGroups.find(
+        (sg) => sg.groupId === groupId && sg.name.trim().toLowerCase() === clean.toLowerCase()
+      );
+      if (found) return found.id;
+      const created = parseSubGroup({
+        id: `sg_csv_${baseTs}_${counter++}`,
+        groupId,
+        name: clean,
+        createdAt: new Date().toISOString(),
+      });
+      newSubGroups.push(created);
+      return created.id;
+    };
+
+    const existingKeys = new Set(
+      newItems.map((i) => `${i.groupId}_${i.subGroupId ?? 'null'}_${i.name.trim().toLowerCase()}`)
+    );
+
+    let importedCount = 0;
+    for (let r = 1; r < rows.length; r++) {
+      const row = rows[r];
+      const name = (row[idxName] || '').trim();
+      if (!name) continue;
+
+      const groupId = ensureGroup(idxGroup !== -1 ? row[idxGroup] : '');
+      const subGroupId = idxSub !== -1 ? ensureSubGroup(groupId, row[idxSub]) : null;
+      const category = (idxCat !== -1 && row[idxCat]?.trim()) || 'Other';
+      catSet.add(category);
+
+      const qty = Math.max(1, parseInt(idxQty !== -1 ? row[idxQty] : '1', 10) || 1);
+      const plannedPrice = Math.max(0, parseFloat(idxPlanned !== -1 ? row[idxPlanned] : '0') || 0);
+      const actualRaw = idxActual !== -1 ? (row[idxActual] || '').trim() : '';
+      const actualPrice = actualRaw !== '' && !Number.isNaN(Number(actualRaw)) ? Number(actualRaw) : null;
+
+      const statusStr = idxStatus !== -1 ? (row[idxStatus] || '').trim().toLowerCase() : '';
+      const datesRaw = idxDates !== -1 ? (row[idxDates] || '').trim() : '';
+      let purchaseDates = [];
+      if (datesRaw) {
+        purchaseDates = datesRaw
+          .split(';')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .map((s) => new Date(s))
+          .filter((d) => !Number.isNaN(d.getTime()))
+          .map((d) => d.toISOString());
+      }
+      const isCompleted = statusStr === 'purchased' || statusStr === 'true';
+      if (isCompleted && purchaseDates.length === 0) {
+        const nowIso = new Date().toISOString();
+        purchaseDates = Array.from({ length: qty }, () => nowIso);
+      }
+
+      const key = `${groupId}_${subGroupId ?? 'null'}_${name.toLowerCase()}`;
+      if (!existingKeys.has(key)) {
+        newItems.push(
+          parsePurchaseItem({
+            id: `item_csv_${baseTs}_${counter++}`,
+            groupId,
+            subGroupId,
+            name,
+            quantity: qty,
+            plannedPrice,
+            actualPrice,
+            category,
+            purchaseDates,
+            isCompleted,
+            notes: idxNotes !== -1 ? (row[idxNotes] || '').trim() || null : null,
+          })
+        );
+        existingKeys.add(key);
+        importedCount++;
+      }
+    }
+
+    if (importedCount === 0 && !merge) return false;
+
+    this.groups = newGroups;
+    this.subGroups = newSubGroups;
+    this.items = newItems;
+    this.categories = sortCategoriesList(Array.from(catSet));
+    const reg = this.getRegularGroups();
+    if (!reg.some((g) => g.id === this.activeGroupId)) {
+      this.activeGroupId = reg[0]?.id || null;
+      this.activeSubGroupId = null;
+    }
+
+    this.scheduleSave({ immediate: true });
+    this.notify();
+    return true;
+  }
+}
+
+function parseCsvRows(text) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1];
+
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        field += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        field += ch;
+      }
+    } else {
+      if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ',') {
+        row.push(field);
+        field = '';
+      } else if (ch === '\r' && next === '\n') {
+        row.push(field);
+        rows.push(row);
+        row = [];
+        field = '';
+        i++;
+      } else if (ch === '\n' || ch === '\r') {
+        row.push(field);
+        rows.push(row);
+        row = [];
+        field = '';
+      } else {
+        field += ch;
+      }
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
+}
+
+export const store = new AppStore();

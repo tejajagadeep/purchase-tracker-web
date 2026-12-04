@@ -522,10 +522,10 @@ export function renderChartsView(container, { navigate }) {
         <section class="charts-hero card">
           <div class="charts-hero-top">
             <div>
-              <div class="charts-kicker">${iconSvg('insights', 15)} <span>Annual Expense Overview</span></div>
+              <div class="charts-kicker">${iconSvg('insights', 15)} <span>${selectedYear === nowYear ? 'Year-to-Date Expense Overview' : 'Annual Expense Overview'}</span></div>
               <div class="charts-hero-amount tabular-nums">${escapeHtml(formatCurrency(yearly.totalSpent))}</div>
               <div class="muted" style="font-size:12.5px; margin-top:2px;">
-                Total Yearly Expenses in <strong>${selectedYear}</strong> &bull; ${yearly.purchasesCount} unit${yearly.purchasesCount === 1 ? '' : 's'} bought
+                ${selectedYear === nowYear ? `Year-to-Date Expenses (${selectedYear})` : `Total Yearly Expenses in <strong>${selectedYear}</strong>`} &bull; ${yearly.purchasesCount} unit${yearly.purchasesCount === 1 ? '' : 's'} bought
               </div>
             </div>
 

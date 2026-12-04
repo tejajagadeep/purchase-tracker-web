@@ -85,7 +85,7 @@ class AppStore {
     this.searchQuery = '';
     this.selectedCategory = CATEGORY_ALL;
     this.statusFilter = 'all'; // 'all' | 'pending' | 'purchased'
-    this.sortOption = 'name'; // 'name' | 'price' | 'category' | 'status'
+    this.sortOption = 'name'; // 'name' | 'price' | 'date' | 'status'
     this.isSortAscending = true;
     this.isSearching = false;
 
@@ -682,9 +682,34 @@ class AppStore {
           }
           break;
         }
-        case 'category':
-          comp = a.category.toLowerCase().localeCompare(b.category.toLowerCase());
-          break;
+        case 'date': {
+          const getLatestTs = (item) => {
+            if (Array.isArray(item.purchaseDates) && item.purchaseDates.length > 0) {
+              let latest = -Infinity;
+              for (const ds of item.purchaseDates) {
+                const t = new Date(ds).getTime();
+                if (!Number.isNaN(t) && t > latest) latest = t;
+              }
+              if (latest !== -Infinity) return latest;
+            }
+            if (item.datePurchased) {
+              const t = new Date(item.datePurchased).getTime();
+              if (!Number.isNaN(t)) return t;
+            }
+            return null;
+          };
+          const aTs = getLatestTs(a);
+          const bTs = getLatestTs(b);
+          if (aTs === null && bTs === null) {
+            return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+          }
+          if (aTs === null) return 1;
+          if (bTs === null) return -1;
+          if (aTs === bTs) {
+            return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+          }
+          return this.isSortAscending ? aTs - bTs : bTs - aTs;
+        }
       }
       return this.isSortAscending ? comp : -comp;
     });

@@ -1,7 +1,9 @@
 export const APP_CONSTANTS = {
   appName: 'Purchase Tracker',
-  appVersion: '2.3.0',
-  appBuild: '2',
+  appVersion: '2.3.1',
+  appBuild: '3',
+  privacyPolicyUrl: 'https://github.com/tejajagadeep/purchase-tracker-web/blob/main/PRIVACY.md',
+  termsOfServiceUrl: 'https://github.com/tejajagadeep/purchase-tracker-web/blob/main/TERMS.md',
   get versionDisplay() {
     return `${this.appName} v${this.appVersion}`;
   },

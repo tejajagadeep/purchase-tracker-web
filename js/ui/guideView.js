@@ -145,9 +145,38 @@ export function renderGuideView(container, { navigate }) {
       ],
     },
     {
+      icon: 'bar_chart',
+      color: '#00838f',
+      title: '6. Charts, Analytics & Year-to-Date Insights',
+      description:
+        'Explore Year-to-Date totals, interactive spending charts, price variance plots, and budget flow diagrams.',
+      steps: [
+        {
+          title: 'Year-to-Date & Annual Overview',
+          detail:
+            'Open Charts from the bottom bar or sidebar to view Year-to-Date expenses, active spending months, monthly averages, and peak spending months. Use the year arrows to review previous years.',
+        },
+        {
+          title: 'Group & Sub-Group Filtering',
+          detail:
+            'Filter all charts, diagrams, and totals by Group or Sub-Group chips, or tap any Group / Sub-Group Budget bar to drill down.',
+        },
+        {
+          title: 'Interactive Plots & Diagrams',
+          detail:
+            'Tap monthly bars for YTD details, click Category Donut slices for share percentages, inspect Planned vs. Actual items on the Scatter Plot, and trace allocations on the Budget Flow Diagram and Day-of-Week plot.',
+        },
+        {
+          title: 'Quick Category Management',
+          detail:
+            'Categories remain accessible anytime from the Categories icon in the Charts top bar, the Dashboard overflow menu, or the desktop sidebar.',
+        },
+      ],
+    },
+    {
       icon: 'import_export',
       color: '#3949ab',
-      title: '6. GitHub Sync, Backup & Restore',
+      title: '7. GitHub Sync, Backup & Restore',
       description: '100% private GitHub repository sync with JSON & CSV fallback export/import.',
       steps: [
         {
@@ -212,6 +241,11 @@ export function renderGuideView(container, { navigate }) {
       <div style="text-align:center; margin-top:28px;" class="muted">
         <div style="font-weight:700; font-size:12px;">${escapeHtml(APP_CONSTANTS.versionDisplay)}</div>
         <div style="font-size:11px; margin-top:4px;">100% Private GitHub-Backed PWA</div>
+        <div style="margin-top:8px; font-size:11.5px; display:flex; justify-content:center; gap:12px; flex-wrap:wrap;">
+          <a href="${escapeHtml(APP_CONSTANTS.privacyPolicyUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--md-primary); font-weight:600; text-decoration:none;">Privacy Policy</a>
+          <span>&bull;</span>
+          <a href="${escapeHtml(APP_CONSTANTS.termsOfServiceUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--md-primary); font-weight:600; text-decoration:none;">Terms of Service</a>
+        </div>
       </div>
     </div>
   `;

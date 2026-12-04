@@ -2350,56 +2350,6 @@ details[open] .guide-chevron {
   color: var(--md-outline);
 }
 
-/* Home Yearly Expenses Strip */
-.yearly-strip {
-  margin-top: 8px;
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 9px 14px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--md-surface-card);
-  color: var(--md-on-surface);
-  font-size: 12.5px;
-  text-align: left;
-  box-shadow: var(--shadow-xs);
-  transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.12s var(--ease-out);
-}
-
-.yearly-strip:hover {
-  border-color: var(--md-primary);
-  background: var(--md-surface-container);
-}
-
-.yearly-strip:active {
-  transform: scale(0.99);
-}
-
-.yearly-strip-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--md-on-surface);
-}
-
-.yearly-strip-left svg {
-  color: var(--md-primary);
-  flex-shrink: 0;
-}
-
-.yearly-strip-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--md-primary);
-}
-
 /* Charts & Analytics View */
 .charts-page {
   padding: 12px 16px 24px;

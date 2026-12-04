@@ -61,6 +61,7 @@ purchase-tracker-web/
         ├── homeView.js     # Dashboard, summary card, filters & lists
         ├── modals.js       # Purchase form, group selector, financial summary & dialogs
         ├── calendarView.js # Monthly expense calendar & read-only item overview
+        ├── chartsView.js   # Year-to-date analytics, plots & flow diagrams
         ├── templatesView.js# Master templates manager
         ├── categoriesView.js# Categories & icon picker manager
         ├── backupView.js   # GitHub sync & local JSON/CSV backup/restore
@@ -89,3 +90,10 @@ python -m http.server 4173
 ```
 
 Then open `http://localhost:4173/` in your browser.
+
+---
+
+## Privacy & Terms
+
+- [Privacy Policy](./PRIVACY.md) (`https://github.com/tejajagadeep/purchase-tracker-web/blob/main/PRIVACY.md`)
+- [Terms of Service](./TERMS.md) (`https://github.com/tejajagadeep/purchase-tracker-web/blob/main/TERMS.md`)

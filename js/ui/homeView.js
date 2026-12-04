@@ -1,9 +1,7 @@
 import { APP_CONSTANTS, CATEGORY_ALL } from '../constants.js';
 import { formatCurrency, formatDate } from '../formatters.js';
 import {
-  getItemActualTotal,
   getItemEffectiveTotal,
-  getItemPlannedTotal,
   getItemPurchasedQuantity,
   isItemPurchased,
 } from '../models.js';
@@ -35,6 +33,7 @@ export function renderHomeView(container, { navigate }) {
   const activeGroup = store.getActiveGroup();
   const subGroups = activeGroup ? store.getSubGroupsForGroup(activeGroup.id) : [];
   const activeSub = store.getActiveSubGroup();
+  const allGroupItems = activeGroup ? store.getGroupItems(activeGroup.id) : [];
   const metrics = store.computeFinancialMetrics();
   const showSubGroupCardsView = subGroups.length > 0 && !activeSub;
 
@@ -54,24 +53,18 @@ export function renderHomeView(container, { navigate }) {
   const isOverBudgetPlanned =
     hasValidGroupBudget && metrics.itemsPlannedTotal > groupTargetBudget;
 
-  function renderSubGroupCard(sg, displayedItems) {
-    const sgItems = displayedItems.filter((i) => i.subGroupId === sg.id);
-    const planned = sgItems.reduce((s, i) => s + getItemPlannedTotal(i), 0);
-    const effectiveBudget = sg.targetBudget ?? planned;
-    const spent = sgItems
-      .filter((i) => getItemPurchasedQuantity(i) > 0 || i.isCompleted)
-      .reduce((s, i) => s + getItemActualTotal(i), 0);
-    const purchasedPlanned = sgItems
-      .filter((i) => isItemPurchased(i))
-      .reduce((s, i) => s + getItemPlannedTotal(i), 0);
-    const purchasedSpent = sgItems
-      .filter((i) => isItemPurchased(i))
-      .reduce((s, i) => s + getItemActualTotal(i), 0);
-    const saved = purchasedPlanned - purchasedSpent;
-    const remaining = effectiveBudget - spent;
-    const boughtCount = sgItems.filter(
-      (i) => getItemPurchasedQuantity(i) > 0 || i.isCompleted
-    ).length;
+  function renderSubGroupCard(sg) {
+    // Use the exact same calculation as opening the sub-group so tile and summary match 1:1
+    const sgMetrics = store.computeFinancialMetrics({
+      groupId: activeGroup?.id,
+      subGroupId: sg.id,
+    });
+    const hasValidSubBudget = sg.targetBudget != null && sg.targetBudget > 0;
+    const spent = sgMetrics.totalActualSpent;
+    const remaining = sgMetrics.remainingBudget;
+    const saved = sgMetrics.totalSaved;
+    const boughtCount = sgMetrics.purchasedCount;
+    const totalCount = sgMetrics.totalCount;
 
     return `
       <div class="card subgroup-card" data-sg-id="${escapeHtml(sg.id)}">
@@ -83,10 +76,13 @@ export function renderHomeView(container, { navigate }) {
                 ${sg.isPinned ? `<span style="color:var(--md-pin); display:inline-flex;">${iconSvg('push_pin', 14)}</span>` : ''}
                 <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(sg.name)}</span>
               </div>
-              ${sg.targetBudget != null ? `
+              ${hasValidSubBudget ? `
                 <div class="muted" style="font-size:10.5px; margin-top:2px;">Sub Budget</div>
                 <div class="tabular-nums" style="font-size:12px; font-weight:700; color:var(--md-primary);">${escapeHtml(formatCurrency(sg.targetBudget))}</div>
-              ` : ''}
+              ` : `
+                <div class="muted" style="font-size:10.5px; margin-top:2px;">Items Planned</div>
+                <div class="tabular-nums" style="font-size:12px; font-weight:700; color:var(--md-primary);">${escapeHtml(formatCurrency(sgMetrics.itemsPlannedTotal))}</div>
+              `}
             </div>
           </div>
 
@@ -102,7 +98,7 @@ export function renderHomeView(container, { navigate }) {
                 ${iconSvg('delete_outline', 17)}
               </button>
             </div>
-            <span class="bought-pill tabular-nums">${boughtCount} of ${sgItems.length} bought</span>
+            <span class="bought-pill tabular-nums">${boughtCount} of ${totalCount} bought</span>
           </div>
         </div>
 
@@ -205,6 +201,39 @@ export function renderHomeView(container, { navigate }) {
     `;
   }
 
+  function getVisibleSubGroups(displayedItems) {
+    const q = store.searchQuery.trim().toLowerCase();
+    const catStatusActive =
+      store.selectedCategory !== CATEGORY_ALL || store.statusFilter !== 'all';
+
+    if (!q && !catStatusActive) {
+      return subGroups;
+    }
+
+    const matchingItemSubIds = new Set(
+      displayedItems.map((i) => i.subGroupId).filter(Boolean)
+    );
+
+    return subGroups.filter((sg) => {
+      if (matchingItemSubIds.has(sg.id)) return true;
+      if (!q) return false;
+      const nameMatches = sg.name.toLowerCase().includes(q);
+      if (!nameMatches) return false;
+      if (!catStatusActive) return true;
+
+      return allGroupItems.some((item) => {
+        if (item.subGroupId !== sg.id) return false;
+        if (store.selectedCategory !== CATEGORY_ALL && item.category !== store.selectedCategory) {
+          return false;
+        }
+        const itemBought = getItemPurchasedQuantity(item) > 0 || Boolean(item.isCompleted);
+        if (store.statusFilter === 'purchased' && !itemBought) return false;
+        if (store.statusFilter === 'pending' && itemBought) return false;
+        return true;
+      });
+    });
+  }
+
   function renderListRegion(displayedItems) {
     const unassignedItems = displayedItems.filter((i) => !i.subGroupId);
     const hasActiveFilters =
@@ -213,10 +242,29 @@ export function renderHomeView(container, { navigate }) {
       store.statusFilter !== 'all';
 
     if (showSubGroupCardsView) {
+      const visibleSubGroups = getVisibleSubGroups(displayedItems);
+      if (visibleSubGroups.length === 0 && unassignedItems.length === 0) {
+        return `
+          <div class="empty-state">
+            ${iconSvg('folder_special', 52)}
+            <div style="font-size:16px; font-weight:700; color:var(--md-on-surface);">No matching sub-groups found</div>
+            <div style="font-size:13px;">
+              No sub-group names or purchases match your current search or filter criteria.
+            </div>
+            ${hasActiveFilters ? `
+              <button type="button" id="empty-clear-filters-btn" class="btn btn-tonal btn-sm" style="margin-top:4px;">
+                Clear Filters
+              </button>
+            ` : ''}
+          </div>
+        `;
+      }
       return `
-        <div class="responsive-grid-2">
-          ${subGroups.map((sg) => renderSubGroupCard(sg, displayedItems)).join('')}
-        </div>
+        ${visibleSubGroups.length > 0 ? `
+          <div class="responsive-grid-2">
+            ${visibleSubGroups.map((sg) => renderSubGroupCard(sg)).join('')}
+          </div>
+        ` : ''}
         ${unassignedItems.length > 0 ? `
           <div class="section-header" style="margin-top:10px;">
             <h3 style="margin:0; font-size:14px; font-weight:700;">Main Unassigned Purchases (${unassignedItems.length})</h3>
@@ -336,8 +384,6 @@ export function renderHomeView(container, { navigate }) {
 
   function paint() {
     const displayedItems = store.getFilteredAndSortedItems();
-    const currentYear = new Date().getFullYear();
-    const yearlyStats = store.getYearlyExpenseStats(currentYear);
     const themeLabel =
       store.themeMode === 'dark'
         ? 'Theme: Dark'
@@ -506,14 +552,6 @@ export function renderHomeView(container, { navigate }) {
             <span class="summary-progress-pct tabular-nums">${Math.round(progress * 100)}%</span>
           </div>
         </section>
-
-        <button type="button" id="home-yearly-strip" class="yearly-strip" title="View Yearly Expenses &amp; Analytics">
-          <span class="yearly-strip-left">
-            ${iconSvg('insights', 16)}
-            <span><strong>${currentYear} Yearly Total:</strong> <span class="tabular-nums">${escapeHtml(formatCurrency(yearlyStats.totalSpent))}</span></span>
-          </span>
-          <span class="yearly-strip-right tabular-nums">${yearlyStats.purchasesCount} bought &bull; Charts ${iconSvg('chevron_right', 15)}</span>
-        </button>
       </div>
 
       <!-- Expandable Inline Search Bar -->
@@ -575,7 +613,7 @@ export function renderHomeView(container, { navigate }) {
             ${[
               { id: 'name', label: store.sortOption === 'name' ? (store.isSortAscending ? 'Name (A → Z)' : 'Name (Z → A)') : 'Sort by Name' },
               { id: 'price', label: store.sortOption === 'price' ? (store.isSortAscending ? 'Price (Low → High)' : 'Price (High → Low)') : 'Sort by Price' },
-              { id: 'category', label: 'Sort by Category' },
+              { id: 'date', label: store.sortOption === 'date' ? (store.isSortAscending ? 'Date (Oldest → Newest)' : 'Date (Newest → Oldest)') : 'Sort by Date' },
               { id: 'status', label: 'Sort by Status' },
             ].map((opt) => `
               <button type="button" class="dropdown-item sort-opt-btn" data-sort="${opt.id}" style="justify-content:space-between;">
@@ -591,7 +629,7 @@ export function renderHomeView(container, { navigate }) {
       <div class="section-header" id="home-section-header">
         <h2 class="section-title">
           ${showSubGroupCardsView
-            ? `Sub-Groups / Months (${subGroups.length})`
+            ? `Sub-Groups / Months (${getVisibleSubGroups(displayedItems).length})`
             : `Your Purchases (${displayedItems.length})`}
         </h2>
         <span class="section-hint">
@@ -661,8 +699,10 @@ export function renderHomeView(container, { navigate }) {
           listRoot.innerHTML = renderListRegion(filtered);
           bindDynamicListEvents();
         }
-        if (hdrTitle && !showSubGroupCardsView) {
-          hdrTitle.textContent = `Your Purchases (${filtered.length})`;
+        if (hdrTitle) {
+          hdrTitle.textContent = showSubGroupCardsView
+            ? `Sub-Groups / Months (${getVisibleSubGroups(filtered).length})`
+            : `Your Purchases (${filtered.length})`;
         }
       });
     }
@@ -762,7 +802,6 @@ export function renderHomeView(container, { navigate }) {
     container.querySelector('#sub-add-text-btn')?.addEventListener('click', () => openSubGroupDialog());
 
     container.querySelector('#summary-title-btn')?.addEventListener('click', openGroupDetailsModal);
-    container.querySelector('#home-yearly-strip')?.addEventListener('click', () => navigate('charts'));
     container.querySelector('#summary-edit-budget-btn')?.addEventListener('click', () => {
       if (activeSub) openSubGroupDialog({ existingSubGroup: activeSub });
       else if (activeGroup) openGroupDialog({ existingGroup: activeGroup });
@@ -794,7 +833,7 @@ export function renderHomeView(container, { navigate }) {
           store.isSortAscending = !store.isSortAscending;
         } else {
           store.sortOption = opt;
-          store.isSortAscending = opt === 'price' ? false : true;
+          store.isSortAscending = opt === 'price' || opt === 'date' ? false : true;
         }
         sortMenuOpen = false;
         store.notify();

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'purchase-tracker-web-v13';
+const CACHE_NAME = 'purchase-tracker-web-v14';
 const APP_ASSETS = [
   './',
   './index.html',

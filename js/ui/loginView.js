@@ -156,6 +156,8 @@ export function renderLoginView(container, { onSuccess }) {
             <div class="muted" style="text-align:center; margin-top:18px; font-size:11px;">
               <div>${escapeHtml(APP_CONSTANTS.versionDisplay)} &bull; 100% Static &amp; Private</div>
               <div style="margin-top:6px; display:flex; justify-content:center; gap:12px; flex-wrap:wrap;">
+                <a href="${escapeHtml(APP_CONSTANTS.androidApkUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--md-primary); font-weight:600; text-decoration:none;">Install Android App (APK)</a>
+                <span>&bull;</span>
                 <a href="${escapeHtml(APP_CONSTANTS.privacyPolicyUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--md-primary); font-weight:600; text-decoration:none;">Privacy Policy</a>
                 <span>&bull;</span>
                 <a href="${escapeHtml(APP_CONSTANTS.termsOfServiceUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--md-primary); font-weight:600; text-decoration:none;">Terms of Service</a>

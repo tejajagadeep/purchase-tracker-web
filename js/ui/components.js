@@ -92,6 +92,16 @@ export function renderAppShell({
         </nav>
 
         <div class="sidebar-footer">
+          <a
+            href="${escapeHtml(APP_CONSTANTS.androidApkUrl)}"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="sidebar-link"
+            style="text-decoration:none;"
+          >
+            ${iconSvg('download', 18)}
+            <span>Install Android App</span>
+          </a>
           <button type="button" id="sidebar-currency-btn" class="sidebar-link">
             ${iconSvg('currency_exchange', 18)}
             <span>Currency (${escapeHtml(getCurrencySymbol())})</span>

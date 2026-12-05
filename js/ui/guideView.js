@@ -242,6 +242,8 @@ export function renderGuideView(container, { navigate }) {
         <div style="font-weight:700; font-size:12px;">${escapeHtml(APP_CONSTANTS.versionDisplay)}</div>
         <div style="font-size:11px; margin-top:4px;">100% Private GitHub-Backed PWA</div>
         <div style="margin-top:8px; font-size:11.5px; display:flex; justify-content:center; gap:12px; flex-wrap:wrap;">
+          <a href="${escapeHtml(APP_CONSTANTS.androidApkUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--md-primary); font-weight:600; text-decoration:none;">Install Android App (APK)</a>
+          <span>&bull;</span>
           <a href="${escapeHtml(APP_CONSTANTS.privacyPolicyUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--md-primary); font-weight:600; text-decoration:none;">Privacy Policy</a>
           <span>&bull;</span>
           <a href="${escapeHtml(APP_CONSTANTS.termsOfServiceUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--md-primary); font-weight:600; text-decoration:none;">Terms of Service</a>

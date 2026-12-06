@@ -1,9 +1,9 @@
 # Purchase Tracker Web
 
-**Purchase Tracker Web** is a static, installable Progressive Web App (PWA) replica of the Purchase Tracker mobile application, built with modular vanilla HTML, CSS, and ES6 JavaScript. It stores and syncs all purchase data directly in a **private GitHub repository** (`purchases.json`) using a Fine-Grained Personal Access Token (PAT) — requiring zero backend servers.
+**Purchase Tracker Web** is the live, installable Progressive Web App (PWA) companion to the Purchase Tracker Android application, built with modular vanilla HTML, CSS, and ES6 JavaScript. It stores and syncs all real user purchase data directly in your **private GitHub repository** (`purchases.json`) using a Fine-Grained Personal Access Token (PAT) — requiring zero backend servers.
 
-Live URL (when GitHub Pages is enabled): `https://tejajagadeep.github.io/purchase-tracker-web/`
-Install Android App: [app-release.apk - Google Drive](https://drive.google.com/file/d/1PhW5a3J7cdTEtCnZAKHI4-hj8suuNgRt/view?usp=sharing)
+Live Application: `https://tejajagadeep.github.io/purchase-tracker-web/`
+Install Android App: [app-release.apk - Google Drive](https://drive.google.com/file/d/1ePtXW73okVzHBTizT9K6YciOTg96i9MZ/view?usp=sharing)
 
 ---
 

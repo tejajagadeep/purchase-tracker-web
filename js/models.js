@@ -172,3 +172,53 @@ export function sortPinnedAndCreated(list) {
     return a.isPinned ? -1 : 1;
   });
 }
+
+const DART_DOUBLE_KEYS = new Set([
+  'targetBudget',
+  'plannedPrice',
+  'actualPrice',
+  'unitActualPrices',
+]);
+
+function formatDartDoubleLiteral(num) {
+  if (!Number.isFinite(num)) return 'null';
+  if (Object.is(num, -0) || num === 0) return '0.0';
+  return Number.isInteger(num) ? `${num}.0` : String(num);
+}
+
+/**
+ * Serializes JSON identically to Dart's JsonEncoder.withIndent('  ') for schema double fields,
+ * preserving `.0` on whole-number floats (`targetBudget`, `plannedPrice`, `actualPrice`,
+ * `unitActualPrices`) so commits to purchases.json do not flip decimals with the Android app.
+ */
+export function stringifyDartCompatibleJson(value, parentKey = '', depth = 0) {
+  if (value === null || value === undefined) return 'null';
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return 'null';
+    return DART_DOUBLE_KEYS.has(parentKey) ? formatDartDoubleLiteral(value) : String(value);
+  }
+  if (typeof value === 'boolean' || typeof value === 'string') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) return '[]';
+    const pad = '  '.repeat(depth + 1);
+    const closePad = '  '.repeat(depth);
+    const parts = value.map((item) => {
+      const normalized = item === undefined ? null : item;
+      return `${pad}${stringifyDartCompatibleJson(normalized, parentKey, depth + 1)}`;
+    });
+    return `[\n${parts.join(',\n')}\n${closePad}]`;
+  }
+  if (typeof value === 'object') {
+    const entries = Object.entries(value).filter(([, v]) => v !== undefined);
+    if (entries.length === 0) return '{}';
+    const pad = '  '.repeat(depth + 1);
+    const closePad = '  '.repeat(depth);
+    const parts = entries.map(
+      ([k, v]) => `${pad}${JSON.stringify(k)}: ${stringifyDartCompatibleJson(v, k, depth + 1)}`
+    );
+    return `{\n${parts.join(',\n')}\n${closePad}}`;
+  }
+  return 'null';
+}

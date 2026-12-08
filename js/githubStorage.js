@@ -6,6 +6,8 @@
  * - Automatic retry on 409 Conflict
  */
 
+import { stringifyDartCompatibleJson } from './models.js';
+
 const GITHUB_API_BASE = 'https://api.github.com';
 const FILE_PATH = 'purchases.json';
 const MAX_CONFLICT_RETRIES = 3;
@@ -216,7 +218,7 @@ export async function savePurchasesFile(
   commitMessage = 'Update purchases.json from Purchase Tracker Web'
 ) {
   const jsonString =
-    typeof jsonData === 'string' ? jsonData : JSON.stringify(jsonData, null, 2);
+    typeof jsonData === 'string' ? jsonData : stringifyDartCompatibleJson(jsonData);
   const encodedContent = encodeUtf8Base64(jsonString);
 
   let lastError = null;

@@ -17,6 +17,7 @@ import {
   getUnitPriceAt,
   isItemPurchased,
   sortPinnedAndCreated,
+  stringifyDartCompatibleJson,
 } from './models.js';
 import {
   fetchPurchasesFile,
@@ -464,7 +465,7 @@ class AppStore {
   }
 
   createBackupJsonString() {
-    return JSON.stringify(this.buildExportObject(), null, 2);
+    return stringifyDartCompatibleJson(this.buildExportObject());
   }
 
   // ---------------------------------------------------------------------------

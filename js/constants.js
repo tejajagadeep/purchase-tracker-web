@@ -1,7 +1,7 @@
 export const APP_CONSTANTS = {
   appName: 'Purchase Tracker',
-  appVersion: '2.3.4',
-  appBuild: '6',
+  appVersion: '2.3.5',
+  appBuild: '7',
   androidApkUrl: 'https://drive.google.com/file/d/1ePtXW73okVzHBTizT9K6YciOTg96i9MZ/view?usp=sharing',
   privacyPolicyUrl: 'https://github.com/tejajagadeep/purchase-tracker-web/blob/main/PRIVACY.md',
   termsOfServiceUrl: 'https://github.com/tejajagadeep/purchase-tracker-web/blob/main/TERMS.md',

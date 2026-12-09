@@ -1,7 +1,22 @@
+import { toLocalIsoString } from './formatters.js';
+
 /**
  * Exact 1:1 schema replicas of PurchaseItem, PurchaseGroup, and SubGroup
  * from purchase_tracker/lib/models/*.dart
  */
+
+function preserveOrLocalIso(raw) {
+  if (raw instanceof Date) {
+    return Number.isNaN(raw.getTime()) ? null : toLocalIsoString(raw);
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const parsed = new Date(trimmed);
+    return Number.isNaN(parsed.getTime()) ? null : trimmed;
+  }
+  return null;
+}
 
 export function parsePurchaseItem(map) {
   const qty = Math.max(1, parseInt(map.quantity ?? 1, 10) || 1);
@@ -9,15 +24,12 @@ export function parsePurchaseItem(map) {
   let dates = [];
   if (Array.isArray(map.purchaseDates)) {
     dates = map.purchaseDates
-      .map((e) => {
-        const d = new Date(e);
-        return Number.isNaN(d.getTime()) ? null : d.toISOString();
-      })
+      .map((e) => preserveOrLocalIso(e))
       .filter(Boolean);
   } else if (map.isPurchased === true || map.datePurchased != null) {
-    const d = map.datePurchased ? new Date(map.datePurchased) : new Date();
-    if (!Number.isNaN(d.getTime())) {
-      dates = Array.from({ length: qty }, () => d.toISOString());
+    const fallback = map.datePurchased != null ? preserveOrLocalIso(map.datePurchased) : toLocalIsoString();
+    if (fallback) {
+      dates = Array.from({ length: qty }, () => fallback);
     }
   }
 
@@ -129,7 +141,6 @@ export function getUnitPriceAt(item, index) {
 }
 
 export function parsePurchaseGroup(map) {
-  const created = map.createdAt ? new Date(map.createdAt) : new Date();
   return {
     id: String(map.id ?? ''),
     name: String(map.name ?? ''),
@@ -141,14 +152,11 @@ export function parsePurchaseGroup(map) {
         : null,
     isTemplate: Boolean(map.isTemplate ?? false),
     isPinned: Boolean(map.isPinned ?? false),
-    createdAt: Number.isNaN(created.getTime())
-      ? new Date().toISOString()
-      : created.toISOString(),
+    createdAt: preserveOrLocalIso(map.createdAt) || toLocalIsoString(),
   };
 }
 
 export function parseSubGroup(map) {
-  const created = map.createdAt ? new Date(map.createdAt) : new Date();
   return {
     id: String(map.id ?? ''),
     groupId: String(map.groupId ?? ''),
@@ -158,9 +166,7 @@ export function parseSubGroup(map) {
         ? Number(map.targetBudget)
         : null,
     isPinned: Boolean(map.isPinned ?? false),
-    createdAt: Number.isNaN(created.getTime())
-      ? new Date().toISOString()
-      : created.toISOString(),
+    createdAt: preserveOrLocalIso(map.createdAt) || toLocalIsoString(),
   };
 }
 

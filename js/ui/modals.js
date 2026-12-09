@@ -7,6 +7,7 @@ import {
   fromDateInputValue,
   getCurrencySymbol,
   toDateInputValue,
+  toLocalIsoString,
 } from '../formatters.js';
 import {
   getItemActualTotal,
@@ -471,7 +472,7 @@ export function openPurchaseFormModal({ existingItem = null, onSaved = null } = 
 
     sheet.querySelector('#pf-single-bought')?.addEventListener('change', (e) => {
       state.unitDates[0] = e.target.checked
-        ? state.savedUnitDates[0] || new Date().toISOString()
+        ? state.savedUnitDates[0] || toLocalIsoString()
         : null;
       render();
     });
@@ -479,7 +480,7 @@ export function openPurchaseFormModal({ existingItem = null, onSaved = null } = 
     sheet.querySelector('#pf-single-date')?.addEventListener('change', (e) => {
       const d = fromDateInputValue(e.target.value);
       if (d) {
-        const iso = d.toISOString();
+        const iso = toLocalIsoString(d);
         state.unitDates[0] = iso;
         state.savedUnitDates[0] = iso;
       }
@@ -488,7 +489,7 @@ export function openPurchaseFormModal({ existingItem = null, onSaved = null } = 
     sheet.querySelector('#pf-toggle-all-units')?.addEventListener('click', () => {
       const qty = Math.max(1, parseInt(state.quantity, 10) || 1);
       const allBought = state.unitDates.slice(0, qty).filter(Boolean).length === qty;
-      const nowIso = new Date().toISOString();
+      const nowIso = toLocalIsoString();
       for (let i = 0; i < qty; i++) {
         state.unitDates[i] = allBought ? null : state.savedUnitDates[i] || nowIso;
       }
@@ -500,7 +501,7 @@ export function openPurchaseFormModal({ existingItem = null, onSaved = null } = 
       chk.addEventListener('change', (e) => {
         const idx = Number(e.target.dataset.idx);
         state.unitDates[idx] = e.target.checked
-          ? state.savedUnitDates[idx] || new Date().toISOString()
+          ? state.savedUnitDates[idx] || toLocalIsoString()
           : null;
         updateActualFromUnits();
         render();
@@ -512,7 +513,7 @@ export function openPurchaseFormModal({ existingItem = null, onSaved = null } = 
         const idx = Number(e.target.dataset.idx);
         const d = fromDateInputValue(e.target.value);
         if (d) {
-          const iso = d.toISOString();
+          const iso = toLocalIsoString(d);
           state.unitDates[idx] = iso;
           state.savedUnitDates[idx] = iso;
         }

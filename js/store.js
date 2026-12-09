@@ -4,7 +4,7 @@ import {
   DEFAULT_CATEGORIES,
   sortCategoriesList,
 } from './constants.js';
-import { setCurrencySymbol, getCurrencySymbol } from './formatters.js';
+import { setCurrencySymbol, getCurrencySymbol, toLocalIsoString } from './formatters.js';
 import {
   parsePurchaseGroup,
   parsePurchaseItem,
@@ -42,7 +42,7 @@ export function createDefaultGroup() {
     targetBudget: null,
     isTemplate: false,
     isPinned: false,
-    createdAt: new Date().toISOString(),
+    createdAt: toLocalIsoString(),
   });
 }
 
@@ -54,7 +54,7 @@ export function createDefaultTemplateGroup() {
     iconName: 'copy_outlined',
     isTemplate: true,
     isPinned: false,
-    createdAt: new Date().toISOString(),
+    createdAt: toLocalIsoString(),
   });
 }
 
@@ -62,7 +62,7 @@ export function createEmptyRootSchema() {
   return {
     app: APP_CONSTANTS.appName,
     version: APP_CONSTANTS.appVersion,
-    exportedAt: new Date().toISOString(),
+    exportedAt: toLocalIsoString(),
     groups: [createDefaultGroup()],
     subGroups: [],
     categories: sortCategoriesList(DEFAULT_CATEGORIES),
@@ -454,7 +454,7 @@ class AppStore {
     return {
       app: APP_CONSTANTS.appName,
       version: APP_CONSTANTS.appVersion,
-      exportedAt: new Date().toISOString(),
+      exportedAt: toLocalIsoString(),
       groups: this.groups.map((g) => parsePurchaseGroup(g)),
       subGroups: this.subGroups.map((sg) => parseSubGroup(sg)),
       categories: [...this.categories],
@@ -829,7 +829,7 @@ class AppStore {
       targetBudget: targetBudget ?? null,
       isTemplate: false,
       isPinned: false,
-      createdAt: new Date().toISOString(),
+      createdAt: toLocalIsoString(),
     });
     this.groups.push(newGroup);
     this.activeGroupId = newGroup.id;
@@ -879,7 +879,7 @@ class AppStore {
       name: source.name,
       targetBudget: source.targetBudget,
       isPinned: false,
-      createdAt: new Date().toISOString(),
+      createdAt: toLocalIsoString(),
     });
     this.subGroups.push(newSub);
 
@@ -908,7 +908,7 @@ class AppStore {
       name: name.trim(),
       targetBudget: targetBudget ?? null,
       isPinned: false,
-      createdAt: new Date().toISOString(),
+      createdAt: toLocalIsoString(),
     });
     this.subGroups.push(newSg);
     this.activeSubGroupId = newSg.id;
@@ -972,7 +972,7 @@ class AppStore {
     const isNowPurchased = !isItemPurchased(item);
     let newDates = [...item.purchaseDates];
     if (isNowPurchased && newDates.length === 0) {
-      const nowIso = new Date().toISOString();
+      const nowIso = toLocalIsoString();
       newDates = Array.from({ length: item.quantity }, () => nowIso);
     }
     this.items[idx] = parsePurchaseItem({
@@ -992,7 +992,7 @@ class AppStore {
     if (isItemPurchased(item) || getItemPurchasedQuantity(item) >= item.quantity) {
       return null;
     }
-    const newDates = [...item.purchaseDates, new Date().toISOString()];
+    const newDates = [...item.purchaseDates, toLocalIsoString()];
     const allUnitsDone = newDates.length >= item.quantity;
     this.items[idx] = parsePurchaseItem({
       ...item,
@@ -1011,7 +1011,7 @@ class AppStore {
       name: name.trim(),
       description: 'Custom master template',
       isTemplate: true,
-      createdAt: new Date().toISOString(),
+      createdAt: toLocalIsoString(),
     });
     this.groups.push(newGroup);
     this.scheduleSave();
@@ -1355,7 +1355,7 @@ class AppStore {
       const created = parsePurchaseGroup({
         id: `group_csv_${baseTs}_${counter++}`,
         name: clean,
-        createdAt: new Date().toISOString(),
+        createdAt: toLocalIsoString(),
       });
       newGroups.push(created);
       return created.id;
@@ -1372,7 +1372,7 @@ class AppStore {
         id: `sg_csv_${baseTs}_${counter++}`,
         groupId,
         name: clean,
-        createdAt: new Date().toISOString(),
+        createdAt: toLocalIsoString(),
       });
       newSubGroups.push(created);
       return created.id;
@@ -1406,13 +1406,16 @@ class AppStore {
           .split(';')
           .map((s) => s.trim())
           .filter(Boolean)
-          .map((s) => new Date(s))
-          .filter((d) => !Number.isNaN(d.getTime()))
-          .map((d) => d.toISOString());
+          .map((s) => {
+            const d = new Date(s);
+            if (Number.isNaN(d.getTime())) return null;
+            return s.includes('T') ? s : toLocalIsoString(d);
+          })
+          .filter(Boolean);
       }
       const isCompleted = statusStr === 'purchased' || statusStr === 'true';
       if (isCompleted && purchaseDates.length === 0) {
-        const nowIso = new Date().toISOString();
+        const nowIso = toLocalIsoString();
         purchaseDates = Array.from({ length: qty }, () => nowIso);
       }
 

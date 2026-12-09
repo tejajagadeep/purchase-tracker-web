@@ -101,6 +101,23 @@ export function fromDateInputValue(str) {
   return new Date(parts[0], parts[1] - 1, parts[2], 12, 0, 0, 0);
 }
 
+/**
+ * Formats a Date as a local ISO-8601 timestamp WITHOUT trailing 'Z'
+ * (matching Dart's `DateTime.toIso8601String()` for local DateTimes).
+ */
+export function toLocalIsoString(dateInput = new Date()) {
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  if (Number.isNaN(d.getTime())) return '';
+  const yyyy = String(d.getFullYear()).padStart(4, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  const ms = String(d.getMilliseconds()).padStart(3, '0');
+  return `${yyyy}-${mm}-${dd}T${hh}:${min}:${ss}.${ms}`;
+}
+
 export function isSameDay(a, b) {
   if (!a || !b) return false;
   const da = a instanceof Date ? a : new Date(a);

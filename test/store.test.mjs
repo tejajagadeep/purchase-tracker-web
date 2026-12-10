@@ -18,7 +18,11 @@ globalThis.window = {
   addEventListener: () => {},
   confirm: () => false,
 };
-globalThis.navigator = { onLine: true };
+Object.defineProperty(globalThis, 'navigator', {
+  value: { onLine: true },
+  configurable: true,
+  writable: true,
+});
 
 const { store } = await import('../js/store.js');
 const { encodeUtf8Base64 } = await import('../js/githubStorage.js');
@@ -36,7 +40,11 @@ function resetStoreState() {
   store.hasPendingWrite = false;
   store.lastSyncedSha = null;
   store.lastSyncedSnapshot = null;
-  globalThis.navigator = { onLine: true };
+  Object.defineProperty(globalThis, 'navigator', {
+  value: { onLine: true },
+  configurable: true,
+  writable: true,
+});
 }
 
 function encodeContentsResponse(obj, sha) {
@@ -87,7 +95,11 @@ describe('AppStore offline persistence, startup recovery, and logout guard', () 
     store._saveLastSyncedState('sha_1', base);
 
     // Go offline and make an edit
-    globalThis.navigator = { onLine: false };
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { onLine: false },
+      configurable: true,
+      writable: true,
+    });
     store.upsertItem({
       id: 'i_offline',
       groupId: 'g1',
@@ -106,7 +118,11 @@ describe('AppStore offline persistence, startup recovery, and logout guard', () 
     assert.equal(store.loadFromCache(), true);
 
     // Come back online and run pullFromGitHub (startup recovery)
-    globalThis.navigator = { onLine: true };
+    Object.defineProperty(globalThis, 'navigator', {
+  value: { onLine: true },
+  configurable: true,
+  writable: true,
+});
     let pushedBody = null;
     globalThis.fetch = async (url, init = {}) => {
       const method = init.method || 'GET';
@@ -155,5 +171,106 @@ describe('AppStore offline persistence, startup recovery, and logout guard', () 
     assert.equal(store.auth, null);
     assert.equal(storage.getItem('pt_pending_write_v1'), null);
     assert.equal(storage.getItem('pt_cached_data_v1'), null);
+  });
+
+  it('updates base snapshot and SHA after each merge so repeated remote changes on the same field are preserved', async () => {
+    const base = {
+      app: 'Purchase Tracker',
+      version: '2.3.6',
+      exportedAt: '2026-10-01T10:00:00.000',
+      groups: [{ id: 'g1', name: 'Trip', isTemplate: false, isPinned: false, createdAt: '2026-01-01T00:00:00.000' }],
+      subGroups: [],
+      categories: ['Other'],
+      currencySymbol: '₹',
+      items: [
+        { id: 'i1', groupId: 'g1', name: 'Jacket', quantity: 1, plannedPrice: 1000, category: 'Other' },
+        { id: 'i2', groupId: 'g1', name: 'Helmet v1', quantity: 1, plannedPrice: 2000, category: 'Other' },
+      ],
+    };
+
+    const remoteV2 = {
+      ...base,
+      currencySymbol: '$',
+      items: [
+        base.items[0],
+        { id: 'i2', groupId: 'g1', name: 'Helmet v2', quantity: 1, plannedPrice: 2000, category: 'Other' },
+      ],
+    };
+
+    const remoteV3 = {
+      ...base,
+      currencySymbol: '€',
+      items: [
+        base.items[0],
+        { id: 'i2', groupId: 'g1', name: 'Helmet v3', quantity: 1, plannedPrice: 2000, category: 'Other' },
+      ],
+    };
+
+    store.saveAuth({ owner: 'u', repo: 'r', token: 't' });
+    store.applyRawData(base, { saveCache: true, replaceIcons: true });
+    store._saveLastSyncedState('sha_1', base);
+
+    // Local has a pending edit on i1 only
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { onLine: false },
+      configurable: true,
+      writable: true,
+    });
+    store.upsertItem({
+      id: 'i1',
+      groupId: 'g1',
+      name: 'Jacket',
+      quantity: 1,
+      plannedPrice: 1200,
+      category: 'Other',
+    });
+    assert.equal(store.hasPendingWrite, true);
+
+    // Reconnect: pullFromGitHub sees remoteV2 (sha_2), merges -> flushToGitHub PUT with sha_2 hits 409 because remote advanced to remoteV3 (sha_3)
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { onLine: true },
+      configurable: true,
+      writable: true,
+    });
+
+    let getCount = 0;
+    let putCount = 0;
+    const putShas = [];
+    let finalPushed = null;
+
+    globalThis.fetch = async (url, init = {}) => {
+      const method = init.method || 'GET';
+      if (method === 'GET') {
+        getCount++;
+        if (getCount === 1) {
+          return encodeContentsResponse(remoteV2, 'sha_2');
+        }
+        return encodeContentsResponse(remoteV3, 'sha_3');
+      }
+      putCount++;
+      const reqBody = JSON.parse(init.body);
+      putShas.push(reqBody.sha);
+      if (putCount === 1) {
+        // Check that pullFromGitHub updated base snapshot to remoteV2 before flush
+        assert.equal(store.lastSyncedSnapshot.currencySymbol, '$');
+        assert.equal(store.lastSyncedSha, 'sha_2');
+        return new Response(JSON.stringify({ message: 'conflict' }), { status: 409 });
+      }
+      finalPushed = JSON.parse(Buffer.from(reqBody.content, 'base64').toString('utf8'));
+      return new Response(
+        JSON.stringify({ content: { sha: 'sha_4' }, commit: { sha: 'c4' } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const ok = await store.pullFromGitHub({ silent: true });
+    assert.equal(ok, true);
+    assert.deepEqual(putShas, ['sha_2', 'sha_3']);
+    assert.ok(finalPushed);
+    assert.equal(finalPushed.currencySymbol, '€');
+    assert.equal(finalPushed.items.find((i) => i.id === 'i1').plannedPrice, 1200);
+    assert.equal(finalPushed.items.find((i) => i.id === 'i2').name, 'Helmet v3');
+    assert.equal(store.lastSyncedSha, 'sha_4');
+    assert.equal(store.hasPendingWrite, false);
   });
 });

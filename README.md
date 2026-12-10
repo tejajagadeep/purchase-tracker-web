@@ -15,7 +15,7 @@ Install Android App: [app-release.apk - Google Drive](https://drive.google.com/f
 - **Read-Only Financial Summary**: Tap the group title on the summary card for a full 2-decimal breakdown (`Items Planned Remaining`, `Unplanned Spent`, `Over Spent Amount`, `Items Saved Amount`, and sub-group utilization).
 - **Monthly Expense Calendar**: View daily spending totals on a monthly calendar and tap any item to inspect read-only purchase details.
 - **Master Templates & Categories**: Manage reusable template presets, copy items into any group/sub-group (with duplicate skipping and Undo), and customize category names and icons.
-- **GitHub Private Repo Sync**: Automatic sync to `purchases.json` via the GitHub Contents REST API (`githubStorage.js`), featuring UTF-8 safe Base64 encoding/decoding (for currency symbols like `₹`), latest-SHA fetching, automatic `409 Conflict` retry logic, `localStorage` instant caching, and clear sync status indicators (`Synced`, `Saving...`, `Syncing...`, `Sync Error`, `Offline`).
+- **GitHub Private Repo Sync**: Automatic sync to `purchases.json` via the GitHub Contents REST API (`githubStorage.js`), featuring UTF-8 safe Base64 encoding/decoding (for currency symbols like `₹`), last-synced-SHA tracking with persistent base-snapshot three-way merge conflict resolution (`merge.js`), `localStorage` instant caching, and clear sync status indicators (`Synced`, `Saving...`, `Syncing...`, `Sync Error`, `Offline`).
 - **JSON & CSV Backup / Restore**: Export/import full JSON backups (100% schema-compatible with the Android Flutter app) or CSV spreadsheets in Replace or Merge mode.
 - **Responsive PWA**: Installable on mobile home screens and desktop via `manifest.json` and `sw.js`, with Light, Dark, and System theme support.
 
@@ -81,6 +81,12 @@ purchase-tracker-web/
 ---
 
 ## Local Testing
+
+Run the automated unit tests using Node.js:
+
+```bash
+npm test
+```
 
 Serve the directory over any static HTTP server (required for ES modules and Service Workers):
 

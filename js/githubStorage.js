@@ -271,15 +271,19 @@ export async function savePurchasesFile(
 
     if (putResp.status === 409 || putResp.status === 422) {
       const errMsg = await parseErrorMessage(putResp);
-      lastError = new GitHubStorageError(
+      const conflictError = new GitHubStorageError(
         `Sync conflict (${putResp.status}): ${errMsg}`,
         putResp.status,
         'CONFLICT'
       );
+      if (typeof onConflict !== 'function') {
+        throw conflictError;
+      }
+      lastError = conflictError;
       if (attempt < MAX_CONFLICT_RETRIES) {
         const latest = await fetchPurchasesFile({ owner, repo, token });
         currentSha = latest.exists ? latest.sha : null;
-        if (onConflict && latest.exists && latest.parsed) {
+        if (latest.exists && latest.parsed) {
           const resolved = await onConflict(latest);
           if (resolved && resolved.skip) {
             return {

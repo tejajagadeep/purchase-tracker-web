@@ -82,6 +82,12 @@ purchase-tracker-web/
 
 ## Local Testing
 
+Run the automated unit tests using Node.js:
+
+```bash
+npm test
+```
+
 Serve the directory over any static HTTP server (required for ES modules and Service Workers):
 
 ```bash

@@ -240,4 +240,69 @@ describe('threeWayMerge', () => {
     const c = makeSnapshot({ groups: [{ id: 'g1', name: 'Trip Edited' }] });
     assert.equal(areSnapshotsEqualIgnoringExportedAt(a, c), false);
   });
+
+  it('enforces referential integrity cleanup for orphaned subgroups and items while keeping valid entities untouched', () => {
+    const base = makeSnapshot({
+      groups: [
+        { id: 'bike_touring', name: 'Main Purchase Group', isTemplate: false, isPinned: false },
+        { id: 'g_del', name: 'Deleted Group', isTemplate: false, isPinned: false },
+        { id: 'g_valid', name: 'Valid Group', isTemplate: false, isPinned: false },
+      ],
+      subGroups: [
+        { id: 'sg_orphan_parent', groupId: 'g_del', name: 'Orphan SG', isPinned: false },
+        { id: 'sg_del', groupId: 'g_valid', name: 'Deleted SG', isPinned: false },
+        { id: 'sg_valid', groupId: 'g_valid', name: 'Valid SG', isPinned: false },
+      ],
+      items: [
+        { id: 'i_valid', groupId: 'g_valid', subGroupId: 'sg_valid', name: 'Valid Item', plannedPrice: 100, category: 'Other' },
+      ],
+    });
+
+    // Local adds an item to g_del (and keeps sg_del by adding item under sg_del), while remote deletes g_del & sg_del
+    const local = makeSnapshot({
+      groups: base.groups,
+      subGroups: base.subGroups,
+      items: [
+        ...base.items,
+        { id: 'i_orphan_group', groupId: 'g_del', subGroupId: 'sg_orphan_parent', name: 'Orphan Group Item', plannedPrice: 200, category: 'Other' },
+        { id: 'i_orphan_sg', groupId: 'g_valid', subGroupId: 'sg_del', name: 'Orphan SG Item', plannedPrice: 300, category: 'Other' },
+      ],
+    });
+
+    const remote = makeSnapshot({
+      groups: [
+        { id: 'bike_touring', name: 'Main Purchase Group', isTemplate: false, isPinned: false },
+        { id: 'g_valid', name: 'Valid Group', isTemplate: false, isPinned: false },
+      ],
+      subGroups: [
+        { id: 'sg_valid', groupId: 'g_valid', name: 'Valid SG', isPinned: false },
+      ],
+      items: base.items,
+    });
+
+    const merged = threeWayMerge(base, local, remote);
+
+    // 1. Subgroup whose parent group was deleted is removed
+    assert.equal(merged.subGroups.some((sg) => sg.id === 'sg_orphan_parent'), false);
+    assert.deepEqual(merged.subGroups.map((sg) => sg.id), ['sg_valid']);
+
+    // 2. Item whose parent group was deleted moves to default group ('bike_touring') with null subGroupId
+    const orphanGroupItem = merged.items.find((i) => i.id === 'i_orphan_group');
+    assert.ok(orphanGroupItem);
+    assert.equal(orphanGroupItem.groupId, 'bike_touring');
+    assert.equal(orphanGroupItem.subGroupId, null);
+
+    // 3. Item whose parent subgroup was deleted moves to default subgroup (null)
+    const orphanSgItem = merged.items.find((i) => i.id === 'i_orphan_sg');
+    assert.ok(orphanSgItem);
+    assert.equal(orphanSgItem.groupId, 'g_valid');
+    assert.equal(orphanSgItem.subGroupId, null);
+
+    // 4 & 5. Valid entities remain unchanged
+    const validItem = merged.items.find((i) => i.id === 'i_valid');
+    assert.ok(validItem);
+    assert.equal(validItem.groupId, 'g_valid');
+    assert.equal(validItem.subGroupId, 'sg_valid');
+    assert.equal(validItem.name, 'Valid Item');
+  });
 });

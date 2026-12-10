@@ -1,0 +1,243 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  areSnapshotsEqualIgnoringExportedAt,
+  threeWayMerge,
+} from '../js/merge.js';
+
+function makeSnapshot({
+  groups = [],
+  subGroups = [],
+  items = [],
+  categories = ['Food & Dining', 'Riding Gear', 'Other'],
+  currencySymbol = '₹',
+  customCategoryIcons,
+  extra = {},
+} = {}) {
+  return {
+    app: 'Purchase Tracker',
+    version: '2.3.6',
+    exportedAt: '2026-10-01T10:00:00.000',
+    groups,
+    subGroups,
+    categories,
+    ...(customCategoryIcons ? { customCategoryIcons } : {}),
+    currencySymbol,
+    items,
+    ...extra,
+  };
+}
+
+describe('threeWayMerge', () => {
+  it('keeps local-only modification and remote-only modification across entities', () => {
+    const base = makeSnapshot({
+      groups: [
+        { id: 'g1', name: 'Trip', isTemplate: false, isPinned: false, createdAt: '2026-01-01T00:00:00.000' },
+      ],
+      subGroups: [
+        { id: 'sg1', groupId: 'g1', name: 'Oct', isPinned: false, createdAt: '2026-01-01T00:00:00.000' },
+      ],
+      items: [
+        { id: 'i1', groupId: 'g1', subGroupId: 'sg1', name: 'Jacket', plannedPrice: 5000, category: 'Riding Gear' },
+        { id: 'i2', groupId: 'g1', subGroupId: 'sg1', name: 'Helmet', plannedPrice: 3000, category: 'Riding Gear' },
+      ],
+    });
+
+    const local = makeSnapshot({
+      groups: [
+        { id: 'g1', name: 'Trip Renamed Locally', isTemplate: false, isPinned: true, createdAt: '2026-01-01T00:00:00.000' },
+      ],
+      subGroups: [
+        { id: 'sg1', groupId: 'g1', name: 'Oct', isPinned: false, createdAt: '2026-01-01T00:00:00.000' },
+      ],
+      items: [
+        { id: 'i1', groupId: 'g1', subGroupId: 'sg1', name: 'Jacket', plannedPrice: 5500, category: 'Riding Gear' },
+        { id: 'i2', groupId: 'g1', subGroupId: 'sg1', name: 'Helmet', plannedPrice: 3000, category: 'Riding Gear' },
+      ],
+    });
+
+    const remote = makeSnapshot({
+      groups: [
+        { id: 'g1', name: 'Trip', isTemplate: false, isPinned: false, createdAt: '2026-01-01T00:00:00.000' },
+      ],
+      subGroups: [
+        { id: 'sg1', groupId: 'g1', name: 'October', isPinned: true, createdAt: '2026-01-01T00:00:00.000' },
+      ],
+      items: [
+        { id: 'i1', groupId: 'g1', subGroupId: 'sg1', name: 'Jacket', plannedPrice: 5000, category: 'Riding Gear' },
+        { id: 'i2', groupId: 'g1', subGroupId: 'sg1', name: 'Helmet', plannedPrice: 3500, isCompleted: true, category: 'Riding Gear' },
+      ],
+    });
+
+    const merged = threeWayMerge(base, local, remote);
+    assert.equal(merged.groups[0].name, 'Trip Renamed Locally');
+    assert.equal(merged.groups[0].isPinned, true);
+    assert.equal(merged.subGroups[0].name, 'October');
+    assert.equal(merged.subGroups[0].isPinned, true);
+    assert.equal(merged.items.find((i) => i.id === 'i1').plannedPrice, 5500);
+    assert.equal(merged.items.find((i) => i.id === 'i2').plannedPrice, 3500);
+    assert.equal(merged.items.find((i) => i.id === 'i2').isCompleted, true);
+  });
+
+  it('prefers local version on conflicting modifications to the same entity', () => {
+    const base = makeSnapshot({
+      items: [{ id: 'i1', groupId: 'g1', name: 'Coffee', plannedPrice: 20, category: 'Food & Dining' }],
+    });
+    const local = makeSnapshot({
+      items: [{ id: 'i1', groupId: 'g1', name: 'Coffee Local', plannedPrice: 25, category: 'Food & Dining' }],
+    });
+    const remote = makeSnapshot({
+      items: [{ id: 'i1', groupId: 'g1', name: 'Coffee Remote', plannedPrice: 30, category: 'Food & Dining' }],
+    });
+
+    const merged = threeWayMerge(base, local, remote);
+    assert.equal(merged.items.length, 1);
+    assert.equal(merged.items[0].name, 'Coffee Local');
+    assert.equal(merged.items[0].plannedPrice, 25);
+  });
+
+  it('deletes entity when deleted on one side and unmodified on the other', () => {
+    const base = makeSnapshot({
+      items: [
+        { id: 'i1', groupId: 'g1', name: 'Del Local', plannedPrice: 10, category: 'Other' },
+        { id: 'i2', groupId: 'g1', name: 'Del Remote', plannedPrice: 20, category: 'Other' },
+      ],
+    });
+    const local = makeSnapshot({
+      items: [
+        { id: 'i2', groupId: 'g1', name: 'Del Remote', plannedPrice: 20, category: 'Other' },
+      ],
+    });
+    const remote = makeSnapshot({
+      items: [
+        { id: 'i1', groupId: 'g1', name: 'Del Local', plannedPrice: 10, category: 'Other' },
+      ],
+    });
+
+    const merged = threeWayMerge(base, local, remote);
+    assert.deepEqual(merged.items, []);
+  });
+
+  it('preserves modified entity when deleted on the other side', () => {
+    const base = makeSnapshot({
+      items: [
+        { id: 'i1', groupId: 'g1', name: 'Local Modified', plannedPrice: 10, category: 'Other' },
+        { id: 'i2', groupId: 'g1', name: 'Remote Modified', plannedPrice: 20, category: 'Other' },
+      ],
+    });
+    const local = makeSnapshot({
+      // i1 modified, i2 deleted
+      items: [
+        { id: 'i1', groupId: 'g1', name: 'Local Modified!', plannedPrice: 15, category: 'Other' },
+      ],
+    });
+    const remote = makeSnapshot({
+      // i1 deleted, i2 modified
+      items: [
+        { id: 'i2', groupId: 'g1', name: 'Remote Modified!', plannedPrice: 25, category: 'Other' },
+      ],
+    });
+
+    const merged = threeWayMerge(base, local, remote);
+    assert.deepEqual(merged.items.map((i) => i.id), ['i1', 'i2']);
+    assert.equal(merged.items[0].name, 'Local Modified!');
+    assert.equal(merged.items[1].name, 'Remote Modified!');
+  });
+
+  it('keeps additions from both sides and matches by id rather than name', () => {
+    const base = makeSnapshot({
+      groups: [{ id: 'g1', name: 'Trip', isTemplate: false, isPinned: false }],
+    });
+    const local = makeSnapshot({
+      groups: [
+        { id: 'g1', name: 'Trip Renamed', isTemplate: false, isPinned: false },
+        { id: 'g_loc', name: 'Shared Name', isTemplate: false, isPinned: false },
+      ],
+    });
+    const remote = makeSnapshot({
+      groups: [
+        { id: 'g1', name: 'Trip', isTemplate: false, isPinned: false },
+        { id: 'g_rem', name: 'Shared Name', isTemplate: false, isPinned: false },
+      ],
+    });
+
+    const merged = threeWayMerge(base, local, remote);
+    assert.deepEqual(merged.groups.map((g) => g.id), ['g1', 'g_loc', 'g_rem']);
+    assert.equal(merged.groups[0].name, 'Trip Renamed');
+  });
+
+  it('merges categories as union, removes one-sided deletions, retains item-referenced categories, and deduplicates', () => {
+    const base = makeSnapshot({
+      categories: ['A', 'B', 'C', 'Other'],
+      items: [],
+    });
+    const local = makeSnapshot({
+      // deleted B, added LocalCat
+      categories: ['A', 'C', 'LocalCat', 'Other'],
+      items: [],
+    });
+    const remote = makeSnapshot({
+      // deleted C, added RemoteCat, duplicate A
+      categories: ['A', 'A', 'B', 'RemoteCat', 'Other'],
+      items: [],
+    });
+
+    const merged = threeWayMerge(base, local, remote);
+    assert.deepEqual(merged.categories, ['A', 'LocalCat', 'RemoteCat', 'Other']);
+
+    // If remote adds an item using deleted category B, retain B
+    const remoteWithItem = makeSnapshot({
+      categories: ['A', 'B', 'RemoteCat', 'Other'],
+      items: [{ id: 'i_new', groupId: 'g1', name: 'New', plannedPrice: 10, category: 'B' }],
+    });
+    const mergedRetained = threeWayMerge(base, local, remoteWithItem);
+    assert.deepEqual(mergedRetained.categories, ['A', 'B', 'LocalCat', 'RemoteCat', 'Other']);
+  });
+
+  it('merges scalar fields currencySymbol, customCategoryIcons, and unknown root fields with local preference on conflict', () => {
+    const base = makeSnapshot({
+      currencySymbol: '₹',
+      customCategoryIcons: { Camping: 'other_houses' },
+      extra: { flagA: 1, flagB: 'base', flagDel: true },
+    });
+
+    // Remote-only changes
+    const localUnchanged = makeSnapshot({
+      currencySymbol: '₹',
+      customCategoryIcons: { Camping: 'other_houses' },
+      extra: { flagA: 1, flagB: 'base', flagDel: true },
+    });
+    const remoteChanged = makeSnapshot({
+      currencySymbol: '$',
+      customCategoryIcons: { Camping: 'flight' },
+      extra: { flagA: 1, flagB: 'remote', flagNew: 'hi' },
+    });
+
+    const resRemote = threeWayMerge(base, localUnchanged, remoteChanged);
+    assert.equal(resRemote.currencySymbol, '$');
+    assert.deepEqual(resRemote.customCategoryIcons, { Camping: 'flight' });
+    assert.equal(resRemote.flagB, 'remote');
+    assert.equal(resRemote.flagNew, 'hi');
+    assert.equal('flagDel' in resRemote, false);
+
+    // Conflicting scalar changes -> prefer local
+    const localChanged = makeSnapshot({
+      currencySymbol: '€',
+      customCategoryIcons: { Camping: 'build' },
+      extra: { flagA: 1, flagB: 'local', flagDel: true },
+    });
+    const resConflict = threeWayMerge(base, localChanged, remoteChanged);
+    assert.equal(resConflict.currencySymbol, '€');
+    assert.deepEqual(resConflict.customCategoryIcons, { Camping: 'build' });
+    assert.equal(resConflict.flagB, 'local');
+  });
+
+  it('ignores exportedAt in snapshot equality comparison', () => {
+    const a = makeSnapshot({ groups: [{ id: 'g1', name: 'Trip' }] });
+    const b = { ...makeSnapshot({ groups: [{ id: 'g1', name: 'Trip' }] }), exportedAt: '2026-12-10T12:00:00.000' };
+    assert.equal(areSnapshotsEqualIgnoringExportedAt(a, b), true);
+
+    const c = makeSnapshot({ groups: [{ id: 'g1', name: 'Trip Edited' }] });
+    assert.equal(areSnapshotsEqualIgnoringExportedAt(a, c), false);
+  });
+});

@@ -16,14 +16,19 @@ export function renderSyncPillHtml(id = 'shell-sync-pill') {
     label = 'Syncing...';
     icon = iconSvg('sync', 13, 'spin');
   } else if (st === 'error') {
-    label = 'Sync Error';
+    label = store.hasPendingWrite ? 'Unsynced changes' : 'Sync Error';
     icon = iconSvg('warning_amber', 13);
   } else if (st === 'offline') {
-    label = 'Offline';
+    label = store.hasPendingWrite ? 'Offline • Unsynced' : 'Offline';
+  } else if (store.hasPendingWrite) {
+    label = 'Unsynced changes';
+    icon = iconSvg('warning_amber', 13);
   }
 
   const title = store.syncError
     ? `Sync Error: ${store.syncError} (Click to retry)`
+    : store.hasPendingWrite
+    ? 'Unsynced changes waiting to push to GitHub (Click to sync)'
     : store.lastSyncedAt
     ? `Last synced: ${new Date(store.lastSyncedAt).toLocaleString()} (Click to refresh)`
     : 'Click to sync with GitHub';
@@ -196,14 +201,17 @@ export function bindAppShellEvents(container, { navigate }) {
   });
 
   container.querySelector('#sidebar-logout-btn')?.addEventListener('click', async () => {
+    const hasUnsynced = store.hasPendingWrite;
     const ok = await showConfirmDialog({
-      title: 'Logout from GitHub?',
-      message: 'This will clear your saved GitHub credentials and local cache from this browser.',
-      confirmLabel: 'Logout',
+      title: hasUnsynced ? 'Unsynchronized Changes!' : 'Logout from GitHub?',
+      message: hasUnsynced
+        ? 'Warning: You have unsynchronized local changes that have not been pushed to GitHub yet.\n\nLogging out will clear your saved GitHub credentials and permanently discard those unsynced changes.'
+        : 'This will clear your saved GitHub credentials and local cache from this browser.',
+      confirmLabel: hasUnsynced ? 'Discard & Logout' : 'Logout',
       danger: true,
     });
     if (ok) {
-      store.logout();
+      store.logout({ confirmed: true });
     }
   });
 }

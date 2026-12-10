@@ -209,30 +209,32 @@ async function verifyRepositoryExists({ owner, repo, token }) {
 }
 
 /**
- * Writes JSON string to purchases.json on GitHub.
- * Always fetches the latest SHA before PUT, and automatically retries on 409 Conflict.
+ * Writes JSON string or object to purchases.json on GitHub.
+ * Uses expectedSha directly for PUT and resolves 409/422 conflicts via onConflict merge callback.
  */
 export async function savePurchasesFile(
   { owner, repo, token },
   jsonData,
-  commitMessage = 'Update purchases.json from Purchase Tracker Web'
+  commitMessage = 'Update purchases.json from Purchase Tracker Web',
+  { expectedSha = null, onConflict = null, retryDelayMs = 250 } = {}
 ) {
-  const jsonString =
-    typeof jsonData === 'string' ? jsonData : stringifyDartCompatibleJson(jsonData);
-  const encodedContent = encodeUtf8Base64(jsonString);
-
+  let currentPayload = jsonData;
+  let currentSha = expectedSha || null;
   let lastError = null;
 
   for (let attempt = 0; attempt <= MAX_CONFLICT_RETRIES; attempt++) {
-    // Always fetch latest SHA before PUT
-    const current = await fetchPurchasesFile({ owner, repo, token });
+    const jsonString =
+      typeof currentPayload === 'string'
+        ? currentPayload
+        : stringifyDartCompatibleJson(currentPayload);
+    const encodedContent = encodeUtf8Base64(jsonString);
 
     const body = {
       message: commitMessage,
       content: encodedContent,
     };
-    if (current.exists && current.sha) {
-      body.sha = current.sha;
+    if (currentSha) {
+      body.sha = currentSha;
     }
 
     let putResp;
@@ -252,9 +254,18 @@ export async function savePurchasesFile(
 
     if (putResp.ok) {
       const result = await putResp.json();
+      let finalData = currentPayload;
+      if (typeof currentPayload === 'string') {
+        try {
+          finalData = JSON.parse(currentPayload);
+        } catch {
+          finalData = null;
+        }
+      }
       return {
         sha: result?.content?.sha || null,
         commitSha: result?.commit?.sha || null,
+        finalData,
       };
     }
 
@@ -265,9 +276,29 @@ export async function savePurchasesFile(
         putResp.status,
         'CONFLICT'
       );
-      // Small backoff before re-fetching latest SHA and retrying
-      await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
-      continue;
+      if (attempt < MAX_CONFLICT_RETRIES) {
+        const latest = await fetchPurchasesFile({ owner, repo, token });
+        currentSha = latest.exists ? latest.sha : null;
+        if (onConflict && latest.exists && latest.parsed) {
+          const resolved = await onConflict(latest);
+          if (resolved && resolved.skip) {
+            return {
+              sha: latest.sha || null,
+              commitSha: null,
+              finalData: resolved.finalData ?? latest.parsed,
+              skipped: true,
+            };
+          }
+          if (resolved !== undefined && resolved !== null) {
+            currentPayload = resolved;
+          }
+        }
+        if (retryDelayMs > 0) {
+          await new Promise((r) => setTimeout(r, retryDelayMs * (attempt + 1)));
+        }
+        continue;
+      }
+      break;
     }
 
     if (putResp.status === 401) {

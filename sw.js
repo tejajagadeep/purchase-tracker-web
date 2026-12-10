@@ -13,6 +13,7 @@ const APP_ASSETS = [
   './js/constants.js',
   './js/formatters.js',
   './js/models.js',
+  './js/merge.js',
   './js/githubStorage.js',
   './js/store.js',
   './js/ui/components.js',

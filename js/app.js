@@ -127,7 +127,12 @@ function bootstrap() {
       isInitialSyncing = true;
     }
     renderCurrentView();
-    store.pullFromGitHub({ silent: hasCache }).finally(() => {
+    const startupSync = store.hasPendingWrite
+      ? store.pullFromGitHub({ silent: hasCache }).then((ok) =>
+          ok && store.hasPendingWrite ? store.flushToGitHub() : ok
+        )
+      : store.pullFromGitHub({ silent: hasCache });
+    startupSync.finally(() => {
       if (isInitialSyncing) {
         isInitialSyncing = false;
         renderCurrentView();

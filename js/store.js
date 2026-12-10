@@ -24,6 +24,12 @@ import {
   savePurchasesFile,
   validateAndInitLogin,
 } from './githubStorage.js';
+import {
+  KNOWN_ROOT_KEYS,
+  areSnapshotsEqualIgnoringExportedAt,
+  deepEqualJson,
+  threeWayMerge,
+} from './merge.js';
 
 const AUTH_STORAGE_KEY = 'pt_github_auth_v1';
 const DATA_CACHE_KEY = 'pt_cached_data_v1';
@@ -32,6 +38,15 @@ const CUSTOM_ICONS_KEY = 'custom_category_icons_v1';
 const ACTIVE_GROUP_KEY = 'pt_active_group_id_v1';
 const THEME_KEY = 'pt_theme_mode_v1';
 const LAST_SYNC_KEY = 'pt_last_synced_at_v1';
+const LAST_SYNC_SHA_KEY = 'pt_last_synced_sha_v1';
+const LAST_SYNC_SNAPSHOT_KEY = 'pt_last_synced_snapshot_v1';
+const PENDING_WRITE_KEY = 'pt_pending_write_v1';
+
+function cloneJson(val) {
+  return val == null ? null : JSON.parse(JSON.stringify(val));
+}
+
+export { areSnapshotsEqualIgnoringExportedAt, deepEqualJson };
 
 export function createDefaultGroup() {
   return parsePurchaseGroup({
@@ -66,6 +81,7 @@ export function createEmptyRootSchema() {
     groups: [createDefaultGroup()],
     subGroups: [],
     categories: sortCategoriesList(DEFAULT_CATEGORIES),
+    currencySymbol: getCurrencySymbol() || '₹',
     items: [],
   };
 }
@@ -78,6 +94,7 @@ class AppStore {
     this.items = [];
     this.categories = sortCategoriesList(DEFAULT_CATEGORIES);
     this.customIcons = {};
+    this.unknownRootFields = {};
 
     this.activeGroupId = null;
     this.activeSubGroupId = null;
@@ -91,13 +108,20 @@ class AppStore {
     this.isSearching = false;
 
     // Sync state
-    this.syncStatus = 'synced'; // 'synced' | 'saving' | 'syncing' | 'error' | 'offline'
+    this._hasPendingWrite = this._loadPendingWriteFlag();
+    this.syncStatus = !navigator.onLine
+      ? 'offline'
+      : this._hasPendingWrite
+      ? 'saving'
+      : 'synced'; // 'synced' | 'saving' | 'syncing' | 'error' | 'offline'
     this.syncError = null;
     this.lastSyncedAt = localStorage.getItem(LAST_SYNC_KEY) || null;
-    this.hasPendingWrite = false;
+    this.lastSyncedSha = localStorage.getItem(LAST_SYNC_SHA_KEY) || null;
+    this.lastSyncedSnapshot = this._loadLastSyncedSnapshot();
     this._isSaving = false;
     this._saveTimer = null;
     this._sessionEpoch = 0;
+    this._mutationEpoch = 0;
     this._listeners = new Set();
 
     // Theme
@@ -112,7 +136,7 @@ class AppStore {
     window.addEventListener('online', () => {
       if (this.auth) {
         if (this.hasPendingWrite) {
-          this.flushToGitHub();
+          this.pullFromGitHub({ silent: false });
         } else {
           this.syncStatus = 'synced';
           this.notify();
@@ -146,6 +170,68 @@ class AppStore {
   // ---------------------------------------------------------------------------
   // AUTHENTICATION & SESSION
   // ---------------------------------------------------------------------------
+
+  _loadPendingWriteFlag() {
+    try {
+      return localStorage.getItem(PENDING_WRITE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  }
+
+  get hasPendingWrite() {
+    return this._hasPendingWrite;
+  }
+
+  set hasPendingWrite(val) {
+    const next = Boolean(val);
+    this._hasPendingWrite = next;
+    try {
+      if (next) {
+        localStorage.setItem(PENDING_WRITE_KEY, 'true');
+      } else {
+        localStorage.removeItem(PENDING_WRITE_KEY);
+      }
+    } catch (err) {
+      console.warn('Pending write flag persistence failed:', err);
+    }
+  }
+
+  _loadLastSyncedSnapshot() {
+    try {
+      const raw = localStorage.getItem(LAST_SYNC_SNAPSHOT_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  _saveLastSyncedState(sha, snapshot) {
+    this.lastSyncedSha = sha || null;
+    try {
+      if (this.lastSyncedSha) {
+        localStorage.setItem(LAST_SYNC_SHA_KEY, this.lastSyncedSha);
+      } else {
+        localStorage.removeItem(LAST_SYNC_SHA_KEY);
+      }
+    } catch (err) {
+      console.warn('SHA save failed:', err);
+    }
+    this._saveLastSyncedSnapshot(snapshot);
+  }
+
+  _saveLastSyncedSnapshot(snapshot) {
+    this.lastSyncedSnapshot = snapshot ? cloneJson(snapshot) : null;
+    try {
+      if (this.lastSyncedSnapshot) {
+        localStorage.setItem(LAST_SYNC_SNAPSHOT_KEY, JSON.stringify(this.lastSyncedSnapshot));
+      } else {
+        localStorage.removeItem(LAST_SYNC_SNAPSHOT_KEY);
+      }
+    } catch (err) {
+      console.warn('Snapshot save failed:', err);
+    }
+  }
 
   loadSavedAuth() {
     try {
@@ -183,6 +269,7 @@ class AppStore {
     if (epoch !== this._sessionEpoch) return result;
     this.saveAuth(clean);
     this.applyRawData(result.parsed, { saveCache: true, replaceIcons: true });
+    this._saveLastSyncedState(result.sha, result.parsed);
     this.syncStatus = navigator.onLine ? 'synced' : 'offline';
     this.syncError = null;
     this.lastSyncedAt = new Date().toISOString();
@@ -191,7 +278,27 @@ class AppStore {
     return result;
   }
 
-  logout() {
+  logout({ confirmed = false, confirmFn = null } = {}) {
+    if (this.hasPendingWrite && !confirmed) {
+      if (typeof confirmFn === 'function') {
+        const ok = confirmFn();
+        if (ok && typeof ok.then === 'function') {
+          return ok.then((approved) => {
+            if (!approved) return false;
+            return this.logout({ confirmed: true });
+          });
+        }
+        if (!ok) return false;
+      } else if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+        const ok = window.confirm(
+          'You have unsynchronized changes that have not been pushed to GitHub. Logging out will discard them. Continue?'
+        );
+        if (!ok) return false;
+      } else {
+        return false;
+      }
+    }
+
     this._sessionEpoch++;
     if (this._saveTimer) {
       clearTimeout(this._saveTimer);
@@ -203,6 +310,7 @@ class AppStore {
     this.items = [];
     this.categories = sortCategoriesList(DEFAULT_CATEGORIES);
     this.customIcons = {};
+    this.unknownRootFields = {};
     this.activeGroupId = null;
     this.activeSubGroupId = null;
     this.searchQuery = '';
@@ -216,10 +324,13 @@ class AppStore {
     this.syncStatus = 'synced';
     this.syncError = null;
     this.lastSyncedAt = null;
+    this.lastSyncedSha = null;
+    this.lastSyncedSnapshot = null;
     localStorage.clear();
     setCurrencySymbol('₹');
     this.themeMode = 'system';
     this.notify();
+    return true;
   }
 
   // ---------------------------------------------------------------------------
@@ -284,13 +395,38 @@ class AppStore {
       const res = await fetchPurchasesFile(authSnapshot);
       if (epoch !== this._sessionEpoch || !this.auth) return false;
 
+      if (this.hasPendingWrite) {
+        if (!res.exists) {
+          return await this.flushToGitHub();
+        }
+        const localSnapshot = this.buildExportObject();
+        const merged = threeWayMerge(this.lastSyncedSnapshot, localSnapshot, res.parsed);
+        this.applyRawData(merged, { saveCache: true, replaceIcons: true });
+        // Update expected SHA to latest remote SHA while keeping base snapshot until push confirms,
+        // or if merged equals remote already, record remote as synced and clear pending flag.
+        if (areSnapshotsEqualIgnoringExportedAt(merged, res.parsed)) {
+          this._saveLastSyncedState(res.sha, res.parsed);
+          this.hasPendingWrite = false;
+          this.syncStatus = 'synced';
+          this.syncError = null;
+          this.lastSyncedAt = new Date().toISOString();
+          localStorage.setItem(LAST_SYNC_KEY, this.lastSyncedAt);
+          this.notify();
+          return true;
+        }
+        this._saveLastSyncedState(res.sha, this.lastSyncedSnapshot);
+        return await this.flushToGitHub();
+      }
+
       if (!res.exists) {
         const initial = createEmptyRootSchema();
-        await savePurchasesFile(authSnapshot, initial, 'Initialize purchases.json');
+        const saved = await savePurchasesFile(authSnapshot, initial, 'Initialize purchases.json');
         if (epoch !== this._sessionEpoch || !this.auth) return false;
         this.applyRawData(initial, { saveCache: true });
+        this._saveLastSyncedState(saved.sha, initial);
       } else {
-        this.applyRawData(res.parsed, { saveCache: true });
+        this.applyRawData(res.parsed, { saveCache: true, replaceIcons: true });
+        this._saveLastSyncedState(res.sha, res.parsed);
       }
       this.syncStatus = 'synced';
       this.syncError = null;
@@ -308,6 +444,7 @@ class AppStore {
   }
 
   scheduleSave({ immediate = false } = {}) {
+    this._mutationEpoch++;
     this.saveToCache();
     if (!this.auth) return;
 
@@ -359,13 +496,40 @@ class AppStore {
     try {
       while (this.hasPendingWrite) {
         if (epoch !== this._sessionEpoch || !this.auth) return false;
-        this.hasPendingWrite = false;
-        const jsonString = this.createBackupJsonString();
-        await savePurchasesFile(
+        const mutationAtStart = this._mutationEpoch;
+        const payloadObj = this.buildExportObject();
+        if (
+          this.lastSyncedSnapshot &&
+          areSnapshotsEqualIgnoringExportedAt(payloadObj, this.lastSyncedSnapshot)
+        ) {
+          if (this._mutationEpoch === mutationAtStart) {
+            this.hasPendingWrite = false;
+          }
+          continue;
+        }
+        const saved = await savePurchasesFile(
           authSnapshot,
-          jsonString,
-          `Sync Purchase Tracker (${new Date().toISOString()})`
+          payloadObj,
+          `Sync Purchase Tracker (${new Date().toISOString()})`,
+          {
+            expectedSha: this.lastSyncedSha,
+            onConflict: async (remoteFile) => {
+              if (epoch !== this._sessionEpoch || !this.auth) return null;
+              const base = this.lastSyncedSnapshot;
+              const local = this.buildExportObject();
+              const merged = threeWayMerge(base, local, remoteFile.parsed);
+              this.applyRawData(merged, { saveCache: true, replaceIcons: true });
+              if (areSnapshotsEqualIgnoringExportedAt(merged, remoteFile.parsed)) {
+                return { skip: true, finalData: remoteFile.parsed };
+              }
+              return merged;
+            },
+          }
         );
+        this._saveLastSyncedState(saved.sha, saved.finalData || payloadObj);
+        if (this._mutationEpoch === mutationAtStart) {
+          this.hasPendingWrite = false;
+        }
       }
       if (epoch !== this._sessionEpoch || !this.auth) return false;
       this.syncStatus = 'synced';
@@ -391,6 +555,7 @@ class AppStore {
     let newSubGroups = [];
     let newItems = [];
     let newCategories = [];
+    const newUnknownFields = {};
     if (replaceIcons) {
       this.customIcons = {};
     }
@@ -413,10 +578,19 @@ class AppStore {
       if (decoded.customCategoryIcons && typeof decoded.customCategoryIcons === 'object') {
         this.customIcons = { ...this.customIcons, ...decoded.customCategoryIcons };
       }
-      if (decoded.currencySymbol && typeof decoded.currencySymbol === 'string') {
-        setCurrencySymbol(decoded.currencySymbol);
+      const incomingCurrency =
+        typeof decoded.currencySymbol === 'string' && decoded.currencySymbol.trim()
+          ? decoded.currencySymbol.trim()
+          : '₹';
+      setCurrencySymbol(incomingCurrency);
+      for (const [k, v] of Object.entries(decoded)) {
+        if (!KNOWN_ROOT_KEYS.has(k) && v !== undefined) {
+          newUnknownFields[k] = v;
+        }
       }
     }
+
+    this.unknownRootFields = newUnknownFields;
 
     // Ensure at least one regular group exists
     if (!newGroups.some((g) => !g.isTemplate)) {
@@ -451,7 +625,7 @@ class AppStore {
   }
 
   buildExportObject() {
-    return {
+    const out = {
       app: APP_CONSTANTS.appName,
       version: APP_CONSTANTS.appVersion,
       exportedAt: toLocalIsoString(),
@@ -459,9 +633,15 @@ class AppStore {
       subGroups: this.subGroups.map((sg) => parseSubGroup(sg)),
       categories: [...this.categories],
       ...(Object.keys(this.customIcons).length > 0 ? { customCategoryIcons: { ...this.customIcons } } : {}),
-      ...(getCurrencySymbol() !== '₹' ? { currencySymbol: getCurrencySymbol() } : {}),
+      currencySymbol: getCurrencySymbol() || '₹',
       items: this.items.map((i) => serializePurchaseItem(i)),
     };
+    for (const [k, v] of Object.entries(this.unknownRootFields || {})) {
+      if (!KNOWN_ROOT_KEYS.has(k) && v !== undefined) {
+        out[k] = v;
+      }
+    }
+    return out;
   }
 
   createBackupJsonString() {
@@ -1243,6 +1423,16 @@ class AppStore {
       this.subGroups = existingSubGroups;
       this.items = existingItems;
       this.categories = mergedCats;
+      if (decoded && !Array.isArray(decoded) && typeof decoded === 'object') {
+        if (decoded.customCategoryIcons && typeof decoded.customCategoryIcons === 'object') {
+          this.customIcons = { ...this.customIcons, ...decoded.customCategoryIcons };
+        }
+        for (const [k, v] of Object.entries(decoded)) {
+          if (!KNOWN_ROOT_KEYS.has(k) && v !== undefined) {
+            this.unknownRootFields[k] = v;
+          }
+        }
+      }
     } else {
       this.applyRawData(decoded, { saveCache: false, replaceIcons: true });
     }

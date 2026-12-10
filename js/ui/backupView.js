@@ -94,6 +94,7 @@ export function renderBackupView(container, { navigate }) {
           </div>
           <div class="muted" style="font-size:12.5px; margin-bottom:14px;">
             ${store.lastSyncedAt ? `Last synced: ${escapeHtml(new Date(store.lastSyncedAt).toLocaleString())}` : 'Ready to sync'}
+            ${store.hasPendingWrite ? `<div style="color:var(--md-orange-text); margin-top:4px; font-weight:600;">Unsynced changes pending push</div>` : ''}
             ${store.syncError ? `<div style="color:var(--md-error); margin-top:4px; font-weight:600;">${escapeHtml(store.syncError)}</div>` : ''}
           </div>
           <div style="display:flex; gap:10px; flex-wrap:wrap;">

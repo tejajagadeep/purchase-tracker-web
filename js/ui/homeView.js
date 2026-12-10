@@ -771,15 +771,17 @@ export function renderHomeView(container, { navigate }) {
               : 'system';
           store.setThemeMode(next);
         } else if (action === 'logout') {
+          const hasUnsynced = store.hasPendingWrite;
           const ok = await showConfirmDialog({
-            title: 'Logout from GitHub?',
-            message:
-              'This will clear your saved GitHub credentials and local cache from this browser.',
-            confirmLabel: 'Logout',
+            title: hasUnsynced ? 'Unsynchronized Changes!' : 'Logout from GitHub?',
+            message: hasUnsynced
+              ? 'Warning: You have unsynchronized local changes that have not been pushed to GitHub yet.\n\nLogging out will clear your saved GitHub credentials and permanently discard those unsynced changes.'
+              : 'This will clear your saved GitHub credentials and local cache from this browser.',
+            confirmLabel: hasUnsynced ? 'Discard & Logout' : 'Logout',
             danger: true,
           });
           if (ok) {
-            store.logout();
+            store.logout({ confirmed: true });
           }
         }
       });

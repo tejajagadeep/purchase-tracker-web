@@ -156,4 +156,113 @@ describe('AppStore offline persistence, startup recovery, and logout guard', () 
     assert.equal(storage.getItem('pt_pending_write_v1'), null);
     assert.equal(storage.getItem('pt_cached_data_v1'), null);
   });
+
+  it('handles rename chain A->B->C, rename back A->B->A without cycle, all-group item updates, and default reload suppression', () => {
+    store.applyRawData({
+      groups: [
+        { id: 'g1', name: 'Trip', isTemplate: false },
+        { id: 'tpl1', name: 'Template', isTemplate: true },
+      ],
+      items: [
+        { id: 'i1', groupId: 'g1', name: 'Stove', plannedPrice: 50, category: 'Camping' },
+        { id: 'i2', groupId: 'tpl1', name: 'Master Mat', plannedPrice: 30, category: 'Camping' },
+        { id: 'i3', groupId: 'tpl1', name: 'Custom Item', plannedPrice: 10, category: 'CatA' },
+      ],
+      categories: ['CatA', 'Camping', 'Other'],
+    });
+
+    // Rename default Camping -> Outdoors and verify reload does not bring Camping back
+    store.renameCategory('Camping', 'Outdoors');
+    assert.equal(store.categoryRenames.Camping, 'Outdoors');
+    assert.equal(store.removedDefaultCategories.includes('Camping'), true);
+    assert.equal(store.items.find((i) => i.id === 'i1').category, 'Outdoors');
+    assert.equal(store.items.find((i) => i.id === 'i2').category, 'Outdoors');
+
+    const cachedSnapshot = store.buildExportObject();
+    store.applyRawData(cachedSnapshot, { saveCache: true, replaceIcons: true });
+    assert.equal(store.categories.includes('Camping'), false);
+    assert.equal(store.categories.includes('Outdoors'), true);
+
+    // Rename chain A -> B -> C
+    store.renameCategory('CatA', 'CatB');
+    store.renameCategory('CatB', 'CatC');
+    assert.equal(store.categoryRenames.CatA, 'CatC');
+    assert.equal(store.categoryRenames.CatB, 'CatC');
+    assert.equal(store.items.find((i) => i.id === 'i3').category, 'CatC');
+
+    // Rename back C -> CatA (no cycle, CatA key deleted)
+    store.renameCategory('CatC', 'CatA');
+    assert.equal('CatA' in store.categoryRenames, false);
+    assert.equal(store.categoryRenames.CatB, 'CatA');
+    assert.equal(store.categoryRenames.CatC, 'CatA');
+    assert.equal(store.items.find((i) => i.id === 'i3').category, 'CatA');
+  });
+
+  it('re-creating a previously renamed category keeps moved custom icon on renamed target and clears tracking for re-created name', () => {
+    store.applyRawData({
+      groups: [{ id: 'g1', name: 'Trip', isTemplate: false }],
+      categories: ['Camping', 'Other'],
+      customCategoryIcons: { Camping: 'flight' },
+      items: [],
+    });
+
+    store.renameCategory('Camping', 'Wild Camping');
+    assert.equal(store.customIcons['Wild Camping'], 'flight');
+    assert.equal('Camping' in store.customIcons, false);
+    assert.equal(store.categoryRenames.Camping, 'Wild Camping');
+    assert.equal(store.removedDefaultCategories.includes('Camping'), true);
+
+    // Re-create Camping
+    store.addCategory('Camping');
+    assert.equal('Camping' in store.categoryRenames, false);
+    assert.equal(store.removedDefaultCategories.includes('Camping'), false);
+    assert.equal(store.categories.includes('Camping'), true);
+    // Custom icon followed the rename to Wild Camping
+    assert.equal(store.customIcons['Wild Camping'], 'flight');
+    assert.equal('Camping' in store.customIcons, false);
+  });
+
+  it('delete category moves items in all groups + late CSV/JSON imports to fallback and loads old files unchanged', () => {
+    store.applyRawData({
+      groups: [
+        { id: 'g1', name: 'Trip', isTemplate: false },
+        { id: 'tpl1', name: 'Template', isTemplate: true },
+      ],
+      items: [
+        { id: 'i1', groupId: 'g1', name: 'Ticket', plannedPrice: 100, category: 'Entertainment' },
+        { id: 'i2', groupId: 'tpl1', name: 'Template Ticket', plannedPrice: 50, category: 'Entertainment' },
+      ],
+      categories: ['Entertainment', 'Other'],
+    });
+
+    store.deleteCategory('Entertainment', 'Other');
+    assert.equal(store.categoryRenames.Entertainment, 'Other');
+    assert.equal(store.removedDefaultCategories.includes('Entertainment'), true);
+    assert.equal(store.items.find((i) => i.id === 'i1').category, 'Other');
+    assert.equal(store.items.find((i) => i.id === 'i2').category, 'Other');
+
+    // CSV import in merge mode carrying deleted category normalizes to fallback
+    const csv = 'Item Name,Category,Planned Price\r\nPodcast,Entertainment,25\r\n';
+    assert.equal(store.importFromCsv(csv, { merge: true }), true);
+    const csvItem = store.items.find((i) => i.name === 'Podcast');
+    assert.equal(csvItem.category, 'Other');
+    assert.equal(store.categories.includes('Entertainment'), false);
+
+    // Legacy file without new fields loads unchanged
+    const restored = store.restoreFromRawJson(
+      JSON.stringify({
+        app: 'Purchase Tracker',
+        version: '2.3.0',
+        groups: [{ id: 'g_old', name: 'Old Trip', isTemplate: false }],
+        subGroups: [],
+        categories: ['Camping', 'Other'],
+        items: [{ id: 'i_old', groupId: 'g_old', name: 'Legacy Tent', plannedPrice: 99, category: 'Camping' }],
+      }),
+      { merge: false }
+    );
+    assert.equal(restored, true);
+    assert.deepEqual(store.categoryRenames, {});
+    assert.deepEqual(store.removedDefaultCategories, []);
+    assert.equal(store.items.find((i) => i.id === 'i_old').category, 'Camping');
+  });
 });

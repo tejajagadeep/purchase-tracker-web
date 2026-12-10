@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   areSnapshotsEqualIgnoringExportedAt,
+  normalizeCategories,
   threeWayMerge,
 } from '../js/merge.js';
 
@@ -239,5 +240,124 @@ describe('threeWayMerge', () => {
 
     const c = makeSnapshot({ groups: [{ id: 'g1', name: 'Trip Edited' }] });
     assert.equal(areSnapshotsEqualIgnoringExportedAt(a, c), false);
+  });
+
+  it('rename on device A merges with item edited on device B carrying old category without re-adding old name', () => {
+    const base = makeSnapshot({
+      groups: [{ id: 'g1', name: 'Trip', isTemplate: false, isPinned: false }],
+      categories: ['Camping', 'Riding Gear', 'Other'],
+      items: [{ id: 'i1', groupId: 'g1', name: 'Tent', plannedPrice: 100, category: 'Camping' }],
+    });
+
+    const localA = makeSnapshot({
+      groups: base.groups,
+      categories: ['Riding Gear', 'Wilderness', 'Other'],
+      items: [{ id: 'i1', groupId: 'g1', name: 'Tent', plannedPrice: 100, category: 'Wilderness' }],
+      extra: {
+        categoryRenames: { Camping: 'Wilderness' },
+        removedDefaultCategories: ['Camping'],
+      },
+    });
+
+    const remoteB = makeSnapshot({
+      groups: base.groups,
+      categories: ['Camping', 'Riding Gear', 'Other'],
+      items: [{ id: 'i1', groupId: 'g1', name: 'Tent', plannedPrice: 150, category: 'Camping', notes: 'B edit' }],
+    });
+
+    // Simulate B modified i1 while A renamed Camping -> Wilderness (plus remote item edit on B)
+    const remoteBWithNewItem = makeSnapshot({
+      groups: base.groups,
+      categories: ['Camping', 'Riding Gear', 'Other'],
+      items: [
+        ...remoteB.items,
+        { id: 'i2', groupId: 'g1', name: 'Sleeping Bag', plannedPrice: 80, category: 'Camping' },
+      ],
+    });
+
+    const merged = threeWayMerge(base, localA, remoteBWithNewItem);
+    assert.equal(merged.items.find((i) => i.id === 'i1').category, 'Wilderness');
+    assert.equal(merged.items.find((i) => i.id === 'i2').category, 'Wilderness');
+    assert.equal(merged.categories.includes('Wilderness'), true);
+    assert.equal(merged.categories.includes('Camping'), false);
+    assert.deepEqual(merged.categoryRenames, { Camping: 'Wilderness' });
+  });
+
+  it('resolves rename chains A -> B -> C and protects against cycles in normalizeCategories', () => {
+    const chained = makeSnapshot({
+      categories: ['CatA', 'CatB', 'CatC', 'Other'],
+      items: [
+        { id: 'i1', groupId: 'g1', name: 'Item1', plannedPrice: 10, category: 'CatA' },
+        { id: 'i2', groupId: 'g1', name: 'Item2', plannedPrice: 20, category: 'CatB' },
+      ],
+      extra: {
+        categoryRenames: { CatA: 'CatB', CatB: 'CatC' },
+      },
+    });
+
+    const normalized = normalizeCategories(chained);
+    assert.equal(normalized.items.find((i) => i.id === 'i1').category, 'CatC');
+    assert.equal(normalized.items.find((i) => i.id === 'i2').category, 'CatC');
+    assert.deepEqual(normalized.categoryRenames, { CatA: 'CatC', CatB: 'CatC' });
+    assert.equal(normalized.categories.includes('CatA'), false);
+    assert.equal(normalized.categories.includes('CatB'), false);
+    assert.equal(normalized.categories.includes('CatC'), true);
+
+    // Direct cycle guard does not hang or infinite-loop
+    const cyclic = makeSnapshot({
+      categories: ['CatA', 'CatB', 'Other'],
+      items: [{ id: 'i1', groupId: 'g1', name: 'Item1', plannedPrice: 10, category: 'CatA' }],
+      extra: {
+        categoryRenames: { CatA: 'CatB', CatB: 'CatA' },
+      },
+    });
+    const cycleResult = normalizeCategories(cyclic);
+    assert.ok(cycleResult);
+    assert.equal(cycleResult.items.length, 1);
+  });
+
+  it('moves late-arriving items from deleted category to fallback during three-way merge', () => {
+    const base = makeSnapshot({
+      groups: [{ id: 'g1', name: 'Trip', isTemplate: false, isPinned: false }],
+      categories: ['Entertainment', 'Other'],
+      items: [{ id: 'i1', groupId: 'g1', name: 'Movie', plannedPrice: 20, category: 'Entertainment' }],
+    });
+
+    const localDeleted = makeSnapshot({
+      groups: base.groups,
+      categories: ['Other'],
+      items: [{ id: 'i1', groupId: 'g1', name: 'Movie', plannedPrice: 20, category: 'Other' }],
+      extra: {
+        categoryRenames: { Entertainment: 'Other' },
+        removedDefaultCategories: ['Entertainment'],
+      },
+    });
+
+    const remoteLateItem = makeSnapshot({
+      groups: base.groups,
+      categories: ['Entertainment', 'Other'],
+      items: [
+        ...base.items,
+        { id: 'i_late', groupId: 'g1', name: 'Concert', plannedPrice: 50, category: 'Entertainment' },
+      ],
+    });
+
+    const merged = threeWayMerge(base, localDeleted, remoteLateItem);
+    assert.equal(merged.items.find((i) => i.id === 'i_late').category, 'Other');
+    assert.equal(merged.categories.includes('Entertainment'), false);
+  });
+
+  it('loads old snapshot without categoryRenames or removedDefaultCategories unchanged', () => {
+    const legacy = makeSnapshot({
+      groups: [{ id: 'g1', name: 'Trip', isTemplate: false, isPinned: false }],
+      categories: ['Camping', 'Other'],
+      items: [{ id: 'i1', groupId: 'g1', name: 'Tent', plannedPrice: 100, category: 'Camping' }],
+    });
+
+    const normalized = normalizeCategories(legacy);
+    assert.equal('categoryRenames' in normalized, false);
+    assert.equal('removedDefaultCategories' in normalized, false);
+    assert.equal(normalized.items[0].category, 'Camping');
+    assert.deepEqual(normalized.categories, ['Camping', 'Other']);
   });
 });

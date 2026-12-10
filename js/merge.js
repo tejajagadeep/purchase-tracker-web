@@ -9,6 +9,8 @@ export const KNOWN_ROOT_KEYS = new Set([
   'subGroups',
   'categories',
   'customCategoryIcons',
+  'categoryRenames',
+  'removedDefaultCategories',
   'currencySymbol',
   'items',
 ]);
@@ -321,6 +323,222 @@ function mergeCustomCategoryIcons(base, local, remote) {
   return cloneJson(localIcons);
 }
 
+function normalizeCategoryRenamesMap(obj) {
+  const raw = obj?.categoryRenames;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const key = String(k ?? '').trim();
+    const val = typeof v === 'string' ? v.trim() : '';
+    if (key && val && key !== val) {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function normalizeRemovedDefaultsList(obj) {
+  const raw = obj?.removedDefaultCategories;
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const entry of raw) {
+    const str = String(entry ?? '').trim();
+    if (str && !seen.has(str)) {
+      seen.add(str);
+      out.push(str);
+    }
+  }
+  out.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+  return out;
+}
+
+function mergeCategoryRenames(base, local, remote) {
+  const localRenames = normalizeCategoryRenamesMap(local);
+  const remoteRenames = normalizeCategoryRenamesMap(remote);
+
+  if (!base) {
+    return { ...remoteRenames, ...localRenames };
+  }
+
+  const baseRenames = normalizeCategoryRenamesMap(base);
+  const allKeys = new Set([
+    ...Object.keys(baseRenames),
+    ...Object.keys(localRenames),
+    ...Object.keys(remoteRenames),
+  ]);
+
+  const result = {};
+  for (const k of allKeys) {
+    const hasBase = Object.prototype.hasOwnProperty.call(baseRenames, k);
+    const hasLocal = Object.prototype.hasOwnProperty.call(localRenames, k);
+    const hasRemote = Object.prototype.hasOwnProperty.call(remoteRenames, k);
+
+    const bVal = hasBase ? baseRenames[k] : undefined;
+    const lVal = hasLocal ? localRenames[k] : undefined;
+    const rVal = hasRemote ? remoteRenames[k] : undefined;
+
+    const localChanged = hasBase !== hasLocal || (hasBase && lVal !== bVal);
+    const remoteChanged = hasBase !== hasRemote || (hasBase && rVal !== bVal);
+
+    if (localChanged) {
+      if (hasLocal) result[k] = lVal;
+    } else if (remoteChanged) {
+      if (hasRemote) result[k] = rVal;
+    } else if (hasLocal) {
+      result[k] = lVal;
+    }
+  }
+
+  return result;
+}
+
+function mergeRemovedDefaultCategories(base, local, remote) {
+  const localRemoved = normalizeRemovedDefaultsList(local);
+  const remoteRemoved = normalizeRemovedDefaultsList(remote);
+
+  if (!base) {
+    const unionSet = new Set([...localRemoved, ...remoteRemoved]);
+    return Array.from(unionSet).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+  }
+
+  const baseSet = new Set(normalizeRemovedDefaultsList(base));
+  const localSet = new Set(localRemoved);
+  const remoteSet = new Set(remoteRemoved);
+
+  const deletedByLocal = new Set([...baseSet].filter((c) => !localSet.has(c)));
+  const deletedByRemote = new Set([...baseSet].filter((c) => !remoteSet.has(c)));
+
+  const union = new Set();
+  for (const c of localRemoved) {
+    if (!deletedByRemote.has(c)) union.add(c);
+  }
+  for (const c of remoteRemoved) {
+    if (!deletedByLocal.has(c)) union.add(c);
+  }
+  return Array.from(union).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+}
+
+/**
+ * Pure normalization function resolving categoryRenames chains (with cycle guard)
+ * and rewriting items, categories, and customCategoryIcons consistently.
+ * @param {object} data Root JSON snapshot
+ * @returns {object} Normalized snapshot
+ */
+export function normalizeCategories(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return data;
+  }
+
+  const cleanedRaw = normalizeCategoryRenamesMap(data);
+  const resolvedRenames = {};
+  for (const startKey of Object.keys(cleanedRaw)) {
+    let cur = startKey;
+    const visited = new Set([cur]);
+    while (Object.prototype.hasOwnProperty.call(cleanedRaw, cur)) {
+      const next = cleanedRaw[cur];
+      if (!next || next === cur || visited.has(next)) {
+        break;
+      }
+      visited.add(next);
+      cur = next;
+    }
+    if (cur !== startKey) {
+      resolvedRenames[startKey] = cur;
+    }
+  }
+
+  const resolvedKeys = Object.keys(resolvedRenames);
+  const removedDefaults = normalizeRemovedDefaultsList(data);
+
+  if (resolvedKeys.length === 0 && removedDefaults.length === 0) {
+    return data;
+  }
+
+  const out = { ...data };
+
+  if (Array.isArray(data.items)) {
+    out.items = data.items.map((item) => {
+      if (!item || typeof item !== 'object') return item;
+      const cat = String(item.category ?? 'Other');
+      const mapped = Object.prototype.hasOwnProperty.call(resolvedRenames, cat)
+        ? resolvedRenames[cat]
+        : cat;
+      if (mapped !== cat) {
+        return { ...item, category: mapped };
+      }
+      return item;
+    });
+  }
+
+  if (Array.isArray(data.categories)) {
+    const nextCats = [];
+    const seenLower = new Set();
+    const addCat = (c) => {
+      const str = String(c ?? '').trim();
+      if (!str) return;
+      const lower = str.toLowerCase();
+      if (!seenLower.has(lower)) {
+        seenLower.add(lower);
+        nextCats.push(str);
+      }
+    };
+    for (const c of data.categories) {
+      const raw = String(c ?? '').trim();
+      if (!raw) continue;
+      const mapped = Object.prototype.hasOwnProperty.call(resolvedRenames, raw)
+        ? resolvedRenames[raw]
+        : raw;
+      addCat(mapped);
+    }
+    if (Array.isArray(out.items) && resolvedKeys.length > 0) {
+      for (const item of out.items) {
+        if (item && typeof item === 'object' && item.category) {
+          addCat(item.category);
+        }
+      }
+    }
+    out.categories = sortCategoriesList(nextCats);
+  }
+
+  if (
+    data.customCategoryIcons &&
+    typeof data.customCategoryIcons === 'object' &&
+    !Array.isArray(data.customCategoryIcons) &&
+    resolvedKeys.length > 0
+  ) {
+    const nextIcons = { ...data.customCategoryIcons };
+    for (const oldName of resolvedKeys) {
+      if (Object.prototype.hasOwnProperty.call(nextIcons, oldName)) {
+        const target = resolvedRenames[oldName];
+        if (target && !Object.prototype.hasOwnProperty.call(nextIcons, target) && target !== 'Other') {
+          nextIcons[target] = nextIcons[oldName];
+        }
+        delete nextIcons[oldName];
+      }
+    }
+    if (Object.keys(nextIcons).length > 0) {
+      out.customCategoryIcons = nextIcons;
+    } else {
+      delete out.customCategoryIcons;
+    }
+  }
+
+  if (resolvedKeys.length > 0) {
+    out.categoryRenames = resolvedRenames;
+  } else {
+    delete out.categoryRenames;
+  }
+
+  if (removedDefaults.length > 0) {
+    out.removedDefaultCategories = removedDefaults;
+  } else {
+    delete out.removedDefaultCategories;
+  }
+
+  return out;
+}
+
 function mergeUnknownRootFields(base, local, remote) {
   const result = {};
   const keys = new Set();
@@ -392,6 +610,8 @@ export function threeWayMerge(base, local, remote) {
   const categories = mergeCategories(safeBase, safeLocal, safeRemote, itemSources);
   const currencySymbol = mergeCurrency(safeBase, safeLocal, safeRemote);
   const customCategoryIcons = mergeCustomCategoryIcons(safeBase, safeLocal, safeRemote);
+  const categoryRenames = mergeCategoryRenames(safeBase, safeLocal, safeRemote);
+  const removedDefaultCategories = mergeRemovedDefaultCategories(safeBase, safeLocal, safeRemote);
   const unknownFields = mergeUnknownRootFields(safeBase, safeLocal, safeRemote);
 
   const out = {
@@ -402,6 +622,8 @@ export function threeWayMerge(base, local, remote) {
     subGroups,
     categories,
     ...(Object.keys(customCategoryIcons).length > 0 ? { customCategoryIcons } : {}),
+    ...(Object.keys(categoryRenames).length > 0 ? { categoryRenames } : {}),
+    ...(removedDefaultCategories.length > 0 ? { removedDefaultCategories } : {}),
     currencySymbol,
     items,
   };
@@ -410,5 +632,5 @@ export function threeWayMerge(base, local, remote) {
     out[k] = v;
   }
 
-  return out;
+  return normalizeCategories(out);
 }

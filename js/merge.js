@@ -122,7 +122,7 @@ function canonicalizeSubGroup(sg) {
   return out;
 }
 
-function canonicalizeItem(item) {
+function canonicalizeItem(item, categoryMapper = null) {
   const dates = Array.isArray(item.purchaseDates) ? item.purchaseDates : [];
   const unitPrices = Array.isArray(item.unitActualPrices)
     ? item.unitActualPrices.map((p) => (p == null ? null : Number(p)))
@@ -131,6 +131,8 @@ function canonicalizeItem(item) {
     item.isCompleted !== undefined && item.isCompleted !== null
       ? Boolean(item.isCompleted)
       : item.isPurchased === true;
+  const rawCat = String(item.category ?? 'Other');
+  const mappedCat = typeof categoryMapper === 'function' ? categoryMapper(rawCat) : rawCat;
   const out = {
     id: String(item.id ?? ''),
     groupId: String(item.groupId ?? 'bike_touring'),
@@ -140,7 +142,7 @@ function canonicalizeItem(item) {
     plannedPrice: Number(item.plannedPrice) || 0,
     actualPrice: item.actualPrice != null ? Number(item.actualPrice) : null,
     unitActualPrices: unitPrices,
-    category: String(item.category ?? 'Other'),
+    category: mappedCat,
     purchaseDates: dates,
     isCompleted,
     notes: item.notes ?? null,
@@ -419,6 +421,28 @@ function mergeRemovedDefaultCategories(base, local, remote) {
   return Array.from(union).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
 }
 
+function resolveCategoryRenames(cleanedRaw) {
+  const resolved = {};
+  for (const startKey of Object.keys(cleanedRaw)) {
+    let cur = startKey;
+    const visited = new Set([cur]);
+    let hitCycle = false;
+    while (Object.prototype.hasOwnProperty.call(cleanedRaw, cur)) {
+      const next = cleanedRaw[cur];
+      if (!next || next === cur || visited.has(next)) {
+        hitCycle = true;
+        break;
+      }
+      visited.add(next);
+      cur = next;
+    }
+    if (!hitCycle && cur !== startKey) {
+      resolved[startKey] = cur;
+    }
+  }
+  return resolved;
+}
+
 /**
  * Pure normalization function resolving categoryRenames chains (with cycle guard)
  * and rewriting items, categories, and customCategoryIcons consistently.
@@ -430,34 +454,20 @@ export function normalizeCategories(data) {
     return data;
   }
 
-  const cleanedRaw = normalizeCategoryRenamesMap(data);
-  const resolvedRenames = {};
-  for (const startKey of Object.keys(cleanedRaw)) {
-    let cur = startKey;
-    const visited = new Set([cur]);
-    while (Object.prototype.hasOwnProperty.call(cleanedRaw, cur)) {
-      const next = cleanedRaw[cur];
-      if (!next || next === cur || visited.has(next)) {
-        break;
-      }
-      visited.add(next);
-      cur = next;
-    }
-    if (cur !== startKey) {
-      resolvedRenames[startKey] = cur;
-    }
-  }
-
-  const resolvedKeys = Object.keys(resolvedRenames);
-  const removedDefaults = normalizeRemovedDefaultsList(data);
-
-  if (resolvedKeys.length === 0 && removedDefaults.length === 0) {
+  const hasRenamesProp = Object.prototype.hasOwnProperty.call(data, 'categoryRenames');
+  const hasRemovedProp = Object.prototype.hasOwnProperty.call(data, 'removedDefaultCategories');
+  if (!hasRenamesProp && !hasRemovedProp) {
     return data;
   }
 
+  const cleanedRaw = normalizeCategoryRenamesMap(data);
+  const resolvedRenames = resolveCategoryRenames(cleanedRaw);
+  const resolvedKeys = Object.keys(resolvedRenames);
+  const removedDefaults = normalizeRemovedDefaultsList(data);
+
   const out = { ...data };
 
-  if (Array.isArray(data.items)) {
+  if (resolvedKeys.length > 0 && Array.isArray(data.items)) {
     out.items = data.items.map((item) => {
       if (!item || typeof item !== 'object') return item;
       const cat = String(item.category ?? 'Other');
@@ -471,7 +481,7 @@ export function normalizeCategories(data) {
     });
   }
 
-  if (Array.isArray(data.categories)) {
+  if (resolvedKeys.length > 0 && Array.isArray(data.categories)) {
     const nextCats = [];
     const seenLower = new Set();
     const addCat = (c) => {
@@ -670,6 +680,12 @@ export function threeWayMerge(base, local, remote) {
   const safeLocal = local && typeof local === 'object' && !Array.isArray(local) ? local : {};
   const safeRemote = remote && typeof remote === 'object' && !Array.isArray(remote) ? remote : {};
 
+  const categoryRenames = mergeCategoryRenames(safeBase, safeLocal, safeRemote);
+  const resolvedRenames = resolveCategoryRenames(categoryRenames);
+  const mapCategory = (cat) =>
+    Object.prototype.hasOwnProperty.call(resolvedRenames, cat) ? resolvedRenames[cat] : cat;
+  const canonicalizeMergedItem = (item) => canonicalizeItem(item, mapCategory);
+
   const { merged: rawGroups } = mergeEntityList(
     safeBase?.groups,
     safeLocal.groups,
@@ -686,7 +702,7 @@ export function threeWayMerge(base, local, remote) {
     safeBase?.items,
     safeLocal.items,
     safeRemote.items,
-    canonicalizeItem
+    canonicalizeMergedItem
   );
 
   const fallbackCreatedAt =
@@ -703,7 +719,6 @@ export function threeWayMerge(base, local, remote) {
   const categories = mergeCategories(safeBase, safeLocal, safeRemote, itemSources);
   const currencySymbol = mergeCurrency(safeBase, safeLocal, safeRemote);
   const customCategoryIcons = mergeCustomCategoryIcons(safeBase, safeLocal, safeRemote);
-  const categoryRenames = mergeCategoryRenames(safeBase, safeLocal, safeRemote);
   const removedDefaultCategories = mergeRemovedDefaultCategories(safeBase, safeLocal, safeRemote);
   const unknownFields = mergeUnknownRootFields(safeBase, safeLocal, safeRemote);
 

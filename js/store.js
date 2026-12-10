@@ -28,6 +28,7 @@ import {
   KNOWN_ROOT_KEYS,
   areSnapshotsEqualIgnoringExportedAt,
   deepEqualJson,
+  normalizeCategories,
   threeWayMerge,
 } from './merge.js';
 
@@ -35,6 +36,8 @@ const AUTH_STORAGE_KEY = 'pt_github_auth_v1';
 const DATA_CACHE_KEY = 'pt_cached_data_v1';
 const CURRENCY_KEY = 'app_currency_symbol_v1';
 const CUSTOM_ICONS_KEY = 'custom_category_icons_v1';
+const CATEGORY_RENAMES_KEY = 'pt_category_renames_v1';
+const REMOVED_DEFAULTS_KEY = 'pt_removed_default_categories_v1';
 const ACTIVE_GROUP_KEY = 'pt_active_group_id_v1';
 const THEME_KEY = 'pt_theme_mode_v1';
 const LAST_SYNC_KEY = 'pt_last_synced_at_v1';
@@ -94,6 +97,8 @@ class AppStore {
     this.items = [];
     this.categories = sortCategoriesList(DEFAULT_CATEGORIES);
     this.customIcons = {};
+    this.categoryRenames = this._loadCategoryRenames();
+    this.removedDefaultCategories = this._loadRemovedDefaults();
     this.unknownRootFields = {};
 
     this.activeGroupId = null;
@@ -310,6 +315,8 @@ class AppStore {
     this.items = [];
     this.categories = sortCategoriesList(DEFAULT_CATEGORIES);
     this.customIcons = {};
+    this.categoryRenames = {};
+    this.removedDefaultCategories = [];
     this.unknownRootFields = {};
     this.activeGroupId = null;
     this.activeSubGroupId = null;
@@ -360,11 +367,70 @@ class AppStore {
     return false;
   }
 
+  _loadCategoryRenames() {
+    try {
+      const raw = localStorage.getItem(CATEGORY_RENAMES_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const out = {};
+          for (const [k, v] of Object.entries(parsed)) {
+            const key = String(k ?? '').trim();
+            const val = typeof v === 'string' ? v.trim() : '';
+            if (key && val && key !== val) out[key] = val;
+          }
+          return out;
+        }
+      }
+    } catch {
+      // ignore corrupted renames
+    }
+    return {};
+  }
+
+  _loadRemovedDefaults() {
+    try {
+      const raw = localStorage.getItem(REMOVED_DEFAULTS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return Array.from(
+            new Set(parsed.map((c) => String(c ?? '').trim()).filter(Boolean))
+          ).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+        }
+      }
+    } catch {
+      // ignore corrupted list
+    }
+    return [];
+  }
+
+  _persistCategoryTracking() {
+    try {
+      if (Object.keys(this.categoryRenames).length > 0) {
+        localStorage.setItem(CATEGORY_RENAMES_KEY, JSON.stringify(this.categoryRenames));
+      } else {
+        localStorage.removeItem(CATEGORY_RENAMES_KEY);
+      }
+      if (this.removedDefaultCategories.length > 0) {
+        localStorage.setItem(
+          REMOVED_DEFAULTS_KEY,
+          JSON.stringify(this.removedDefaultCategories)
+        );
+      } else {
+        localStorage.removeItem(REMOVED_DEFAULTS_KEY);
+      }
+      localStorage.setItem(CUSTOM_ICONS_KEY, JSON.stringify(this.customIcons));
+    } catch (err) {
+      console.warn('Category tracking persistence failed:', err);
+    }
+  }
+
   saveToCache() {
     try {
       const payload = this.buildExportObject();
       localStorage.setItem(DATA_CACHE_KEY, JSON.stringify(payload));
-      localStorage.setItem(CUSTOM_ICONS_KEY, JSON.stringify(this.customIcons));
+      this._persistCategoryTracking();
       localStorage.setItem(CURRENCY_KEY, getCurrencySymbol());
       if (this.activeGroupId) {
         localStorage.setItem(ACTIVE_GROUP_KEY, this.activeGroupId);
@@ -554,6 +620,8 @@ class AppStore {
     let newSubGroups = [];
     let newItems = [];
     let newCategories = [];
+    let incomingRenames = {};
+    let incomingRemovedDefaults = [];
     const newUnknownFields = {};
     if (replaceIcons) {
       this.customIcons = {};
@@ -562,27 +630,48 @@ class AppStore {
     if (Array.isArray(decoded)) {
       newItems = decoded.filter((x) => x && typeof x === 'object').map(parsePurchaseItem);
     } else if (decoded && typeof decoded === 'object') {
-      if (Array.isArray(decoded.groups)) {
-        newGroups = decoded.groups.filter((x) => x && typeof x === 'object').map(parsePurchaseGroup);
+      const normalized = normalizeCategories(decoded);
+      if (Array.isArray(normalized.groups)) {
+        newGroups = normalized.groups
+          .filter((x) => x && typeof x === 'object')
+          .map(parsePurchaseGroup);
       }
-      if (Array.isArray(decoded.subGroups)) {
-        newSubGroups = decoded.subGroups.filter((x) => x && typeof x === 'object').map(parseSubGroup);
+      if (Array.isArray(normalized.subGroups)) {
+        newSubGroups = normalized.subGroups
+          .filter((x) => x && typeof x === 'object')
+          .map(parseSubGroup);
       }
-      if (Array.isArray(decoded.items)) {
-        newItems = decoded.items.filter((x) => x && typeof x === 'object').map(parsePurchaseItem);
+      if (Array.isArray(normalized.items)) {
+        newItems = normalized.items
+          .filter((x) => x && typeof x === 'object')
+          .map(parsePurchaseItem);
       }
-      if (Array.isArray(decoded.categories)) {
-        newCategories = decoded.categories.map((c) => String(c)).filter(Boolean);
+      if (Array.isArray(normalized.categories)) {
+        newCategories = normalized.categories.map((c) => String(c)).filter(Boolean);
       }
-      if (decoded.customCategoryIcons && typeof decoded.customCategoryIcons === 'object') {
-        this.customIcons = { ...this.customIcons, ...decoded.customCategoryIcons };
+      if (normalized.customCategoryIcons && typeof normalized.customCategoryIcons === 'object') {
+        this.customIcons = { ...this.customIcons, ...normalized.customCategoryIcons };
+      }
+      if (normalized.categoryRenames && typeof normalized.categoryRenames === 'object') {
+        for (const [k, v] of Object.entries(normalized.categoryRenames)) {
+          const key = String(k ?? '').trim();
+          const val = typeof v === 'string' ? v.trim() : '';
+          if (key && val && key !== val) incomingRenames[key] = val;
+        }
+      }
+      if (Array.isArray(normalized.removedDefaultCategories)) {
+        incomingRemovedDefaults = Array.from(
+          new Set(
+            normalized.removedDefaultCategories.map((c) => String(c ?? '').trim()).filter(Boolean)
+          )
+        ).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
       }
       const incomingCurrency =
-        typeof decoded.currencySymbol === 'string' && decoded.currencySymbol.trim()
-          ? decoded.currencySymbol.trim()
+        typeof normalized.currencySymbol === 'string' && normalized.currencySymbol.trim()
+          ? normalized.currencySymbol.trim()
           : '₹';
       setCurrencySymbol(incomingCurrency);
-      for (const [k, v] of Object.entries(decoded)) {
+      for (const [k, v] of Object.entries(normalized)) {
         if (!KNOWN_ROOT_KEYS.has(k) && v !== undefined) {
           newUnknownFields[k] = v;
         }
@@ -590,19 +679,44 @@ class AppStore {
     }
 
     this.unknownRootFields = newUnknownFields;
+    this.categoryRenames = incomingRenames;
+    this.removedDefaultCategories = incomingRemovedDefaults;
 
     // Ensure at least one regular group exists
     if (!newGroups.some((g) => !g.isTemplate)) {
       newGroups.unshift(createDefaultGroup());
     }
 
-    // Merge categories with defaults (exact behavior of CategoryManager.loadCategories)
-    const mergedCats = new Set([...DEFAULT_CATEGORIES, ...newCategories]);
-    this.categories = sortCategoriesList(Array.from(mergedCats));
+    // Merge categories with defaults, skipping renamed or removed default names
+    const skipDefaults = new Set([
+      ...Object.keys(this.categoryRenames),
+      ...this.removedDefaultCategories,
+    ]);
+    const filteredDefaults = DEFAULT_CATEGORIES.filter((c) => !skipDefaults.has(c));
+    const mergedCats = new Set([...filteredDefaults, ...newCategories]);
+    if (mergedCats.size === 0) {
+      mergedCats.add('Other');
+    }
 
+    const finalNormalized = normalizeCategories({
+      categories: Array.from(mergedCats),
+      items: newItems,
+      ...(Object.keys(this.customIcons).length > 0 ? { customCategoryIcons: this.customIcons } : {}),
+      ...(Object.keys(this.categoryRenames).length > 0 ? { categoryRenames: this.categoryRenames } : {}),
+      ...(this.removedDefaultCategories.length > 0
+        ? { removedDefaultCategories: this.removedDefaultCategories }
+        : {}),
+    });
+
+    this.categories = sortCategoriesList(finalNormalized.categories || Array.from(mergedCats));
     this.groups = newGroups;
     this.subGroups = newSubGroups;
-    this.items = newItems;
+    this.items = (finalNormalized.items || newItems).map(parsePurchaseItem);
+    if (finalNormalized.customCategoryIcons) {
+      this.customIcons = { ...finalNormalized.customCategoryIcons };
+    } else if (Object.keys(this.categoryRenames).length > 0) {
+      this.customIcons = {};
+    }
 
     // Pick active group
     const savedActiveGroupId = this.activeGroupId || localStorage.getItem(ACTIVE_GROUP_KEY);
@@ -632,6 +746,12 @@ class AppStore {
       subGroups: this.subGroups.map((sg) => parseSubGroup(sg)),
       categories: [...this.categories],
       ...(Object.keys(this.customIcons).length > 0 ? { customCategoryIcons: { ...this.customIcons } } : {}),
+      ...(Object.keys(this.categoryRenames).length > 0
+        ? { categoryRenames: { ...this.categoryRenames } }
+        : {}),
+      ...(this.removedDefaultCategories.length > 0
+        ? { removedDefaultCategories: [...this.removedDefaultCategories] }
+        : {}),
       currencySymbol: getCurrencySymbol() || '₹',
       items: this.items.map((i) => serializePurchaseItem(i)),
     };
@@ -1261,14 +1381,175 @@ class AppStore {
   }
 
   // Categories
-  setCategories(updatedCategories, oldName = null, newName = null) {
+  addCategory(name) {
+    const clean = String(name ?? '').trim();
+    if (!clean) return;
+    if (!this.categories.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+      this.categories = [...this.categories, clean];
+    }
+    if (Object.prototype.hasOwnProperty.call(this.categoryRenames, clean)) {
+      const next = { ...this.categoryRenames };
+      delete next[clean];
+      this.categoryRenames = next;
+    }
+    this.removedDefaultCategories = this.removedDefaultCategories.filter((c) => c !== clean);
+    this.scheduleSave();
+    this.notify();
+  }
+
+  renameCategory(oldName, newName) {
+    const cleanOld = String(oldName ?? '').trim();
+    const cleanNew = String(newName ?? '').trim();
+    if (!cleanOld || !cleanNew || cleanOld === cleanNew) return;
+
+    this.categories = this.categories.map((c) => (c === cleanOld ? cleanNew : c));
+
+    const updatedRenames = {};
+    for (const [k, v] of Object.entries(this.categoryRenames)) {
+      const target = v === cleanOld ? cleanNew : v;
+      if (k !== cleanNew && k !== target) {
+        updatedRenames[k] = target;
+      }
+    }
+    updatedRenames[cleanOld] = cleanNew;
+    delete updatedRenames[cleanNew];
+    this.categoryRenames = updatedRenames;
+
+    const removedSet = new Set(this.removedDefaultCategories);
+    if (DEFAULT_CATEGORIES.includes(cleanOld)) {
+      removedSet.add(cleanOld);
+    }
+    removedSet.delete(cleanNew);
+    this.removedDefaultCategories = Array.from(removedSet).sort((a, b) =>
+      a.toLowerCase().localeCompare(b.toLowerCase())
+    );
+
+    if (Object.prototype.hasOwnProperty.call(this.customIcons, cleanOld)) {
+      this.customIcons[cleanNew] = this.customIcons[cleanOld];
+      delete this.customIcons[cleanOld];
+    }
+
+    this.items = this.items.map((item) =>
+      item.category === cleanOld ? parsePurchaseItem({ ...item, category: cleanNew }) : item
+    );
+
+    if (this.selectedCategory === cleanOld) {
+      this.selectedCategory = cleanNew;
+    } else if (
+      this.selectedCategory !== CATEGORY_ALL &&
+      !this.categories.includes(this.selectedCategory)
+    ) {
+      this.selectedCategory = CATEGORY_ALL;
+    }
+
+    this.scheduleSave();
+    this.notify();
+  }
+
+  deleteCategory(catName, explicitFallback = null) {
+    const clean = String(catName ?? '').trim();
+    if (!clean || this.categories.length <= 1) return;
+
+    const remaining = this.categories.filter((c) => c !== clean);
+    const fallback =
+      explicitFallback ||
+      (remaining.includes('Other') ? 'Other' : remaining[0] || 'Other');
+    this.categories = remaining;
+
+    const updatedRenames = {};
+    for (const [k, v] of Object.entries(this.categoryRenames)) {
+      const target = v === clean ? fallback : v;
+      if (k !== fallback && k !== target) {
+        updatedRenames[k] = target;
+      }
+    }
+    if (clean !== fallback) {
+      updatedRenames[clean] = fallback;
+    }
+    delete updatedRenames[fallback];
+    this.categoryRenames = updatedRenames;
+
+    const removedSet = new Set(this.removedDefaultCategories);
+    if (DEFAULT_CATEGORIES.includes(clean)) {
+      removedSet.add(clean);
+    }
+    removedSet.delete(fallback);
+    this.removedDefaultCategories = Array.from(removedSet).sort((a, b) =>
+      a.toLowerCase().localeCompare(b.toLowerCase())
+    );
+
+    if (Object.prototype.hasOwnProperty.call(this.customIcons, clean)) {
+      delete this.customIcons[clean];
+    }
+
+    this.items = this.items.map((item) =>
+      item.category === clean ? parsePurchaseItem({ ...item, category: fallback }) : item
+    );
+
+    if (this.selectedCategory !== CATEGORY_ALL && !this.categories.includes(this.selectedCategory)) {
+      this.selectedCategory = CATEGORY_ALL;
+    }
+
+    this.scheduleSave();
+    this.notify();
+  }
+
+  resetCategories() {
+    this.categories = sortCategoriesList(DEFAULT_CATEGORIES);
+    this.removedDefaultCategories = [];
+    const nextRenames = {};
+    for (const [k, v] of Object.entries(this.categoryRenames)) {
+      if (!DEFAULT_CATEGORIES.includes(k)) {
+        nextRenames[k] = v;
+      }
+    }
+    this.categoryRenames = nextRenames;
+    if (this.selectedCategory !== CATEGORY_ALL && !this.categories.includes(this.selectedCategory)) {
+      this.selectedCategory = CATEGORY_ALL;
+    }
+    this.scheduleSave();
+    this.notify();
+  }
+
+  setCategories(updatedCategories, oldName = null, newName = null, { mode = null } = {}) {
+    if (mode === 'rename' && oldName && newName) {
+      this.renameCategory(oldName, newName);
+      return;
+    }
+    if (mode === 'delete' && oldName) {
+      this.deleteCategory(oldName, newName);
+      return;
+    }
     this.categories = [...updatedCategories];
     if (oldName && newName) {
+      const updatedRenames = {};
+      for (const [k, v] of Object.entries(this.categoryRenames)) {
+        const target = v === oldName ? newName : v;
+        if (k !== newName && k !== target) {
+          updatedRenames[k] = target;
+        }
+      }
+      if (oldName !== newName) {
+        updatedRenames[oldName] = newName;
+      }
+      delete updatedRenames[newName];
+      this.categoryRenames = updatedRenames;
+
+      const removedSet = new Set(this.removedDefaultCategories);
+      if (DEFAULT_CATEGORIES.includes(oldName)) removedSet.add(oldName);
+      removedSet.delete(newName);
+      this.removedDefaultCategories = Array.from(removedSet).sort((a, b) =>
+        a.toLowerCase().localeCompare(b.toLowerCase())
+      );
+
       this.items = this.items.map((item) =>
         item.category === oldName ? parsePurchaseItem({ ...item, category: newName }) : item
       );
-      if (this.customIcons[oldName] && !this.customIcons[newName]) {
-        this.customIcons[newName] = this.customIcons[oldName];
+      if (this.categories.includes(newName) && !this.categories.includes(oldName)) {
+        if (Object.prototype.hasOwnProperty.call(this.customIcons, oldName)) {
+          this.customIcons[newName] = this.customIcons[oldName];
+          delete this.customIcons[oldName];
+        }
       }
     }
     if (this.selectedCategory !== CATEGORY_ALL && !this.categories.includes(this.selectedCategory)) {
@@ -1315,21 +1596,43 @@ class AppStore {
     let newSubGroups = [];
     let newItems = [];
     let newCategories = [];
+    let incomingRenames = {};
+    let incomingRemovedDefaults = [];
+    let normalizedDecoded = decoded;
 
     if (Array.isArray(decoded)) {
       newItems = decoded.filter((x) => x && typeof x === 'object').map(parsePurchaseItem);
     } else if (decoded && typeof decoded === 'object') {
-      if (Array.isArray(decoded.groups)) {
-        newGroups = decoded.groups.filter((x) => x && typeof x === 'object').map(parsePurchaseGroup);
+      normalizedDecoded = normalizeCategories(decoded);
+      if (Array.isArray(normalizedDecoded.groups)) {
+        newGroups = normalizedDecoded.groups
+          .filter((x) => x && typeof x === 'object')
+          .map(parsePurchaseGroup);
       }
-      if (Array.isArray(decoded.subGroups)) {
-        newSubGroups = decoded.subGroups.filter((x) => x && typeof x === 'object').map(parseSubGroup);
+      if (Array.isArray(normalizedDecoded.subGroups)) {
+        newSubGroups = normalizedDecoded.subGroups
+          .filter((x) => x && typeof x === 'object')
+          .map(parseSubGroup);
       }
-      if (Array.isArray(decoded.items)) {
-        newItems = decoded.items.filter((x) => x && typeof x === 'object').map(parsePurchaseItem);
+      if (Array.isArray(normalizedDecoded.items)) {
+        newItems = normalizedDecoded.items
+          .filter((x) => x && typeof x === 'object')
+          .map(parsePurchaseItem);
       }
-      if (Array.isArray(decoded.categories)) {
-        newCategories = decoded.categories.map((c) => String(c)).filter(Boolean);
+      if (Array.isArray(normalizedDecoded.categories)) {
+        newCategories = normalizedDecoded.categories.map((c) => String(c)).filter(Boolean);
+      }
+      if (normalizedDecoded.categoryRenames && typeof normalizedDecoded.categoryRenames === 'object') {
+        for (const [k, v] of Object.entries(normalizedDecoded.categoryRenames)) {
+          const key = String(k ?? '').trim();
+          const val = typeof v === 'string' ? v.trim() : '';
+          if (key && val && key !== val) incomingRenames[key] = val;
+        }
+      }
+      if (Array.isArray(normalizedDecoded.removedDefaultCategories)) {
+        incomingRemovedDefaults = normalizedDecoded.removedDefaultCategories
+          .map((c) => String(c ?? '').trim())
+          .filter(Boolean);
       }
     } else {
       return false;
@@ -1417,23 +1720,43 @@ class AppStore {
       const mergedCats = sortCategoriesList(
         Array.from(new Set([...existingCategories, ...newCategories]))
       );
+      const mergedRenames = { ...incomingRenames, ...this.categoryRenames };
+      const mergedRemoved = Array.from(
+        new Set([...this.removedDefaultCategories, ...incomingRemovedDefaults])
+      ).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+      let mergedIcons = { ...this.customIcons };
 
-      this.groups = existingGroups;
-      this.subGroups = existingSubGroups;
-      this.items = existingItems;
-      this.categories = mergedCats;
-      if (decoded && !Array.isArray(decoded) && typeof decoded === 'object') {
-        if (decoded.customCategoryIcons && typeof decoded.customCategoryIcons === 'object') {
-          this.customIcons = { ...this.customIcons, ...decoded.customCategoryIcons };
+      if (normalizedDecoded && !Array.isArray(normalizedDecoded) && typeof normalizedDecoded === 'object') {
+        if (
+          normalizedDecoded.customCategoryIcons &&
+          typeof normalizedDecoded.customCategoryIcons === 'object'
+        ) {
+          mergedIcons = { ...mergedIcons, ...normalizedDecoded.customCategoryIcons };
         }
-        for (const [k, v] of Object.entries(decoded)) {
+        for (const [k, v] of Object.entries(normalizedDecoded)) {
           if (!KNOWN_ROOT_KEYS.has(k) && v !== undefined) {
             this.unknownRootFields[k] = v;
           }
         }
       }
+
+      const postMerged = normalizeCategories({
+        items: existingItems,
+        categories: mergedCats,
+        ...(Object.keys(mergedIcons).length > 0 ? { customCategoryIcons: mergedIcons } : {}),
+        ...(Object.keys(mergedRenames).length > 0 ? { categoryRenames: mergedRenames } : {}),
+        ...(mergedRemoved.length > 0 ? { removedDefaultCategories: mergedRemoved } : {}),
+      });
+
+      this.groups = existingGroups;
+      this.subGroups = existingSubGroups;
+      this.items = (postMerged.items || existingItems).map(parsePurchaseItem);
+      this.categories = postMerged.categories || mergedCats;
+      this.categoryRenames = postMerged.categoryRenames || {};
+      this.removedDefaultCategories = postMerged.removedDefaultCategories || [];
+      this.customIcons = postMerged.customCategoryIcons || {};
     } else {
-      this.applyRawData(decoded, { saveCache: false, replaceIcons: true });
+      this.applyRawData(normalizedDecoded, { saveCache: false, replaceIcons: true });
     }
 
     this.scheduleSave({ immediate: true });
@@ -1524,7 +1847,17 @@ class AppStore {
     const newGroups = merge ? [...this.groups] : [];
     const newSubGroups = merge ? [...this.subGroups] : [];
     const newItems = merge ? [...this.items] : [];
-    const catSet = new Set(merge ? this.categories : DEFAULT_CATEGORIES);
+    if (!merge) {
+      this.categoryRenames = {};
+      this.removedDefaultCategories = [];
+    }
+    const skipDefaults = new Set([
+      ...Object.keys(this.categoryRenames),
+      ...this.removedDefaultCategories,
+    ]);
+    const catSet = new Set(
+      merge ? this.categories : DEFAULT_CATEGORIES.filter((c) => !skipDefaults.has(c))
+    );
 
     const baseTs = Date.now();
     let counter = 0;
@@ -1632,10 +1965,25 @@ class AppStore {
 
     if (importedCount === 0 && !merge) return false;
 
+    const normalizedCsv = normalizeCategories({
+      items: newItems,
+      categories: Array.from(catSet),
+      ...(Object.keys(this.customIcons).length > 0 ? { customCategoryIcons: this.customIcons } : {}),
+      ...(Object.keys(this.categoryRenames).length > 0 ? { categoryRenames: this.categoryRenames } : {}),
+      ...(this.removedDefaultCategories.length > 0
+        ? { removedDefaultCategories: this.removedDefaultCategories }
+        : {}),
+    });
+
     this.groups = newGroups;
     this.subGroups = newSubGroups;
-    this.items = newItems;
-    this.categories = sortCategoriesList(Array.from(catSet));
+    this.items = (normalizedCsv.items || newItems).map(parsePurchaseItem);
+    this.categories = sortCategoriesList(normalizedCsv.categories || Array.from(catSet));
+    this.categoryRenames = normalizedCsv.categoryRenames || {};
+    this.removedDefaultCategories = normalizedCsv.removedDefaultCategories || [];
+    if (normalizedCsv.customCategoryIcons) {
+      this.customIcons = { ...normalizedCsv.customCategoryIcons };
+    }
     const reg = this.getRegularGroups();
     if (!reg.some((g) => g.id === this.activeGroupId)) {
       this.activeGroupId = reg[0]?.id || null;

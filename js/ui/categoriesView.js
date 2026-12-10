@@ -84,7 +84,7 @@ export function renderCategoriesView(container, { navigate }) {
         errEl.textContent = 'Category already exists';
         return;
       }
-      store.setCategories([...store.categories, name]);
+      store.addCategory(name);
       close();
       showToast(`Category "${name}" added!`);
       paint();
@@ -135,9 +135,7 @@ export function renderCategoriesView(container, { navigate }) {
         return;
       }
       if (newName !== oldName) {
-        const updated = [...store.categories];
-        updated[index] = newName;
-        store.setCategories(updated, oldName, newName);
+        store.renameCategory(oldName, newName);
         showToast(`Updated to "${newName}"`);
       }
       close();
@@ -210,7 +208,7 @@ export function renderCategoriesView(container, { navigate }) {
         if (ok) {
           const updated = store.categories.filter((_, i) => i !== index);
           const fallback = updated.includes('Other') ? 'Other' : updated[0];
-          store.setCategories(updated, catName, fallback);
+          store.deleteCategory(catName, fallback);
           showToast(`Deleted "${catName}"`);
           paint();
         }
@@ -274,7 +272,7 @@ export function renderCategoriesView(container, { navigate }) {
         danger: true,
       });
       if (ok) {
-        store.setCategories(sortCategoriesList(DEFAULT_CATEGORIES));
+        store.resetCategories();
         showToast('Categories reset to default!');
         paint();
       }

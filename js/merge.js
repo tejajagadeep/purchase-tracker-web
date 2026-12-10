@@ -177,20 +177,21 @@ function mergeEntityList(baseList, localList, remoteList, canonicalize) {
     const r = remoteById.get(id);
 
     if (b !== undefined) {
+      const bCanon = canonicalize(b, 'base');
       if (l !== undefined && r !== undefined) {
-        const localChanged = !deepEqualJson(canonicalize(b), canonicalize(l));
-        const remoteChanged = !deepEqualJson(canonicalize(b), canonicalize(r));
+        const localChanged = !deepEqualJson(bCanon, canonicalize(l, 'local'));
+        const remoteChanged = !deepEqualJson(bCanon, canonicalize(r, 'remote'));
         if (!localChanged && remoteChanged) {
           return { entity: cloneJson(r), source: 'remote' };
         }
         return { entity: cloneJson(l), source: localChanged ? 'local' : 'unchanged' };
       }
       if (l !== undefined && r === undefined) {
-        const localChanged = !deepEqualJson(canonicalize(b), canonicalize(l));
+        const localChanged = !deepEqualJson(bCanon, canonicalize(l, 'local'));
         return localChanged ? { entity: cloneJson(l), source: 'local' } : null;
       }
       if (l === undefined && r !== undefined) {
-        const remoteChanged = !deepEqualJson(canonicalize(b), canonicalize(r));
+        const remoteChanged = !deepEqualJson(bCanon, canonicalize(r, 'remote'));
         return remoteChanged ? { entity: cloneJson(r), source: 'remote' } : null;
       }
       return null;
@@ -668,6 +669,41 @@ function enforceReferentialIntegrity(
   };
 }
 
+function collectSupersededRemoteTargets(base, local, remote, mergedRenames, resolvedMerged) {
+  const localRenames = normalizeCategoryRenamesMap(local);
+  const remoteRenames = normalizeCategoryRenamesMap(remote);
+  const resolvedLocal = resolveCategoryRenames(localRenames);
+  const resolvedRemote = resolveCategoryRenames(remoteRenames);
+
+  const baseCatsLower = new Set(
+    (Array.isArray(base?.categories) ? base.categories : []).map((c) =>
+      String(c ?? '').trim().toLowerCase()
+    )
+  );
+  const localCatsLower = new Set(
+    (Array.isArray(local?.categories) ? local.categories : []).map((c) =>
+      String(c ?? '').trim().toLowerCase()
+    )
+  );
+
+  const aliases = {};
+  for (const [k, lVal] of Object.entries(resolvedLocal)) {
+    const rVal = resolvedRemote[k] ?? remoteRenames[k];
+    const winTarget = resolvedMerged[k] ?? mergedRenames[k];
+    if (!winTarget || !rVal || rVal === winTarget) continue;
+    if (
+      lVal === winTarget &&
+      !baseCatsLower.has(rVal.toLowerCase()) &&
+      !localCatsLower.has(rVal.toLowerCase()) &&
+      !Object.prototype.hasOwnProperty.call(mergedRenames, rVal) &&
+      !Object.prototype.hasOwnProperty.call(resolvedMerged, rVal)
+    ) {
+      aliases[rVal] = winTarget;
+    }
+  }
+  return aliases;
+}
+
 /**
  * Pure three-way merge for Purchase Tracker JSON snapshots.
  * @param {object|null|undefined} base Last successfully synchronized snapshot (or null)
@@ -680,11 +716,28 @@ export function threeWayMerge(base, local, remote) {
   const safeLocal = local && typeof local === 'object' && !Array.isArray(local) ? local : {};
   const safeRemote = remote && typeof remote === 'object' && !Array.isArray(remote) ? remote : {};
 
-  const categoryRenames = mergeCategoryRenames(safeBase, safeLocal, safeRemote);
-  const resolvedRenames = resolveCategoryRenames(categoryRenames);
-  const mapCategory = (cat) =>
-    Object.prototype.hasOwnProperty.call(resolvedRenames, cat) ? resolvedRenames[cat] : cat;
-  const canonicalizeMergedItem = (item) => canonicalizeItem(item, mapCategory);
+  const baseCategoryRenames = mergeCategoryRenames(safeBase, safeLocal, safeRemote);
+  const resolvedBaseRenames = resolveCategoryRenames(baseCategoryRenames);
+  const supersededAliases = collectSupersededRemoteTargets(
+    safeBase,
+    safeLocal,
+    safeRemote,
+    baseCategoryRenames,
+    resolvedBaseRenames
+  );
+  const categoryRenames = { ...baseCategoryRenames, ...supersededAliases };
+  const resolvedRemoteRenames = resolveCategoryRenames(categoryRenames);
+
+  const mapLocalOrBaseCategory = (cat) =>
+    Object.prototype.hasOwnProperty.call(resolvedBaseRenames, cat)
+      ? resolvedBaseRenames[cat]
+      : cat;
+  const mapRemoteCategory = (cat) =>
+    Object.prototype.hasOwnProperty.call(resolvedRemoteRenames, cat)
+      ? resolvedRemoteRenames[cat]
+      : cat;
+  const canonicalizeMergedItem = (item, side = 'local') =>
+    canonicalizeItem(item, side === 'remote' ? mapRemoteCategory : mapLocalOrBaseCategory);
 
   const { merged: rawGroups } = mergeEntityList(
     safeBase?.groups,

@@ -390,6 +390,74 @@ describe('threeWayMerge', () => {
     assert.equal(itemConflict.plannedPrice, 180);
   });
 
+  it('converges conflicting same-key category renames cleanly to local winner without leaving remote duplicate or reverting items', () => {
+    const base = makeSnapshot({
+      groups: [{ id: 'g1', name: 'Trip', isTemplate: false, isPinned: false }],
+      categories: ['Camera / Electronics', 'Other'],
+      items: [{ id: 'X', groupId: 'g1', name: 'GoPro', plannedPrice: 500, category: 'Camera / Electronics' }],
+    });
+
+    const localMobile = makeSnapshot({
+      groups: base.groups,
+      categories: ['Camera', 'Other'],
+      items: [{ id: 'X', groupId: 'g1', name: 'GoPro', plannedPrice: 500, category: 'Camera' }],
+      extra: {
+        categoryRenames: { 'Camera / Electronics': 'Camera' },
+        removedDefaultCategories: ['Camera / Electronics'],
+      },
+    });
+
+    // Remote Web renamed the same key to Electronics and also edited item X price
+    const remoteWeb = makeSnapshot({
+      groups: base.groups,
+      categories: ['Electronics', 'Other'],
+      items: [{ id: 'X', groupId: 'g1', name: 'GoPro', plannedPrice: 650, category: 'Electronics' }],
+      extra: {
+        categoryRenames: { 'Camera / Electronics': 'Electronics' },
+        removedDefaultCategories: ['Camera / Electronics'],
+      },
+    });
+
+    const merged = threeWayMerge(base, localMobile, remoteWeb);
+    const itemX = merged.items.find((i) => i.id === 'X');
+    assert.equal(itemX.category, 'Camera');
+    assert.equal(itemX.plannedPrice, 650);
+    assert.equal(merged.categories.includes('Camera'), true);
+    assert.equal(merged.categories.includes('Electronics'), false);
+    assert.equal(merged.categories.includes('Camera / Electronics'), false);
+    assert.deepEqual(merged.categoryRenames, {
+      'Camera / Electronics': 'Camera',
+      Electronics: 'Camera',
+    });
+
+    // If remote target already existed in base, preserve that pre-existing category
+    const baseWithElectronics = makeSnapshot({
+      groups: base.groups,
+      categories: ['Camera / Electronics', 'Electronics', 'Other'],
+      items: [
+        { id: 'X', groupId: 'g1', name: 'GoPro', plannedPrice: 500, category: 'Camera / Electronics' },
+        { id: 'Y', groupId: 'g1', name: 'Charger', plannedPrice: 50, category: 'Electronics' },
+      ],
+    });
+    const localWithElectronics = {
+      ...localMobile,
+      categories: ['Camera', 'Electronics', 'Other'],
+      items: [
+        ...localMobile.items,
+        { id: 'Y', groupId: 'g1', name: 'Charger', plannedPrice: 50, category: 'Electronics' },
+      ],
+    };
+    const mergedExisting = threeWayMerge(baseWithElectronics, localWithElectronics, {
+      ...remoteWeb,
+      items: [
+        ...remoteWeb.items,
+        { id: 'Y', groupId: 'g1', name: 'Charger', plannedPrice: 50, category: 'Electronics' },
+      ],
+    });
+    assert.equal(mergedExisting.categories.includes('Electronics'), true);
+    assert.equal(mergedExisting.items.find((i) => i.id === 'Y').category, 'Electronics');
+  });
+
   it('moves late-arriving items from deleted category to fallback during three-way merge', () => {
     const base = makeSnapshot({
       groups: [{ id: 'g1', name: 'Trip', isTemplate: false, isPinned: false }],

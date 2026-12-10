@@ -468,10 +468,9 @@ class AppStore {
         const localSnapshot = this.buildExportObject();
         const merged = threeWayMerge(this.lastSyncedSnapshot, localSnapshot, res.parsed);
         this.applyRawData(merged, { saveCache: true, replaceIcons: true });
-        // Update expected SHA to latest remote SHA while keeping base snapshot until push confirms,
-        // or if merged equals remote already, record remote as synced and clear pending flag.
+        // Always persist the remote version we merged against as the new base snapshot & SHA.
+        this._saveLastSyncedState(res.sha, res.parsed);
         if (areSnapshotsEqualIgnoringExportedAt(merged, res.parsed)) {
-          this._saveLastSyncedState(res.sha, res.parsed);
           this.hasPendingWrite = false;
           this.syncStatus = 'synced';
           this.syncError = null;
@@ -480,7 +479,6 @@ class AppStore {
           this.notify();
           return true;
         }
-        this._saveLastSyncedState(res.sha, this.lastSyncedSnapshot);
         return await this.flushToGitHub();
       }
 
@@ -585,6 +583,7 @@ class AppStore {
               const local = this.buildExportObject();
               const merged = threeWayMerge(base, local, remoteFile.parsed);
               this.applyRawData(merged, { saveCache: true, replaceIcons: true });
+              this._saveLastSyncedState(remoteFile.sha, remoteFile.parsed);
               if (areSnapshotsEqualIgnoringExportedAt(merged, remoteFile.parsed)) {
                 return { skip: true, finalData: remoteFile.parsed };
               }

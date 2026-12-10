@@ -92,4 +92,25 @@ describe('githubStorage conflict resolution', () => {
     assert.equal(finalPushed.items.find((i) => i.id === 'i1').name, 'Jacket Local');
     assert.equal(finalPushed.items.find((i) => i.id === 'i2').name, 'Helmet Remote');
   });
+
+  it('throws CONFLICT immediately on 409/422 without retrying when no onConflict handler is provided', async () => {
+    const calls = [];
+    globalThis.fetch = async (url, init = {}) => {
+      calls.push(init.method || 'GET');
+      return new Response(JSON.stringify({ message: 'conflict' }), { status: 409 });
+    };
+
+    await assert.rejects(
+      () =>
+        savePurchasesFile(
+          { owner: 'u', repo: 'r', token: 't' },
+          { groups: [], items: [] },
+          'Init',
+          { expectedSha: 'sha_1', retryDelayMs: 0 }
+        ),
+      (err) => err?.code === 'CONFLICT' && err?.status === 409
+    );
+
+    assert.deepEqual(calls, ['PUT']);
+  });
 });

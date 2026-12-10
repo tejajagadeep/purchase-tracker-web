@@ -576,6 +576,88 @@ function mergeUnknownRootFields(base, local, remote) {
   return result;
 }
 
+function collectTemplateGroupIds(base, local, remote) {
+  const ids = new Set();
+  for (const snapshot of [base, local, remote]) {
+    const rawGroups = Array.isArray(snapshot?.groups) ? snapshot.groups : [];
+    for (const g of rawGroups) {
+      if (g && typeof g === 'object' && g.id != null && Boolean(g.isTemplate)) {
+        const id = String(g.id);
+        if (id) ids.add(id);
+      }
+    }
+  }
+  return ids;
+}
+
+function enforceReferentialIntegrity(
+  groups,
+  subGroups,
+  items,
+  fallbackCreatedAt,
+  templateGroupIds = new Set()
+) {
+  const DEFAULT_GROUP_ID = 'bike_touring';
+  const validGroupIds = new Set(
+    groups.map((g) => String(g?.id ?? '')).filter(Boolean)
+  );
+
+  const cleanedSubGroups = subGroups.filter((sg) =>
+    validGroupIds.has(String(sg?.groupId ?? ''))
+  );
+  const validSubGroupsById = new Map(
+    cleanedSubGroups.map((sg) => [String(sg.id), sg])
+  );
+
+  const cleanedItems = [];
+  for (const item of items) {
+    const gId = String(item?.groupId ?? '');
+    if (!validGroupIds.has(gId)) {
+      if (templateGroupIds.has(gId)) {
+        continue;
+      }
+      if (!validGroupIds.has(DEFAULT_GROUP_ID)) {
+        groups.push({
+          id: DEFAULT_GROUP_ID,
+          name: 'Main Purchase Group',
+          description: 'Default purchase group',
+          iconName: 'folder_outlined',
+          targetBudget: null,
+          isTemplate: false,
+          isPinned: false,
+          createdAt: fallbackCreatedAt,
+        });
+        validGroupIds.add(DEFAULT_GROUP_ID);
+      }
+      cleanedItems.push({
+        ...item,
+        groupId: DEFAULT_GROUP_ID,
+        subGroupId: null,
+      });
+      continue;
+    }
+
+    if (item.subGroupId != null) {
+      const sg = validSubGroupsById.get(String(item.subGroupId));
+      if (!sg || String(sg.groupId ?? '') !== gId) {
+        cleanedItems.push({
+          ...item,
+          subGroupId: null,
+        });
+        continue;
+      }
+    }
+
+    cleanedItems.push(item);
+  }
+
+  return {
+    groups,
+    subGroups: cleanedSubGroups,
+    items: cleanedItems,
+  };
+}
+
 /**
  * Pure three-way merge for Purchase Tracker JSON snapshots.
  * @param {object|null|undefined} base Last successfully synchronized snapshot (or null)
@@ -588,23 +670,34 @@ export function threeWayMerge(base, local, remote) {
   const safeLocal = local && typeof local === 'object' && !Array.isArray(local) ? local : {};
   const safeRemote = remote && typeof remote === 'object' && !Array.isArray(remote) ? remote : {};
 
-  const { merged: groups } = mergeEntityList(
+  const { merged: rawGroups } = mergeEntityList(
     safeBase?.groups,
     safeLocal.groups,
     safeRemote.groups,
     canonicalizeGroup
   );
-  const { merged: subGroups } = mergeEntityList(
+  const { merged: rawSubGroups } = mergeEntityList(
     safeBase?.subGroups,
     safeLocal.subGroups,
     safeRemote.subGroups,
     canonicalizeSubGroup
   );
-  const { merged: items, sources: itemSources } = mergeEntityList(
+  const { merged: rawItems, sources: itemSources } = mergeEntityList(
     safeBase?.items,
     safeLocal.items,
     safeRemote.items,
     canonicalizeItem
+  );
+
+  const fallbackCreatedAt =
+    safeLocal.exportedAt || safeRemote.exportedAt || toLocalIsoString();
+  const templateGroupIds = collectTemplateGroupIds(safeBase, safeLocal, safeRemote);
+  const { groups, subGroups, items } = enforceReferentialIntegrity(
+    rawGroups,
+    rawSubGroups,
+    rawItems,
+    fallbackCreatedAt,
+    templateGroupIds
   );
 
   const categories = mergeCategories(safeBase, safeLocal, safeRemote, itemSources);

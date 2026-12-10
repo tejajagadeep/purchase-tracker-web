@@ -305,4 +305,42 @@ describe('threeWayMerge', () => {
     assert.equal(validItem.subGroupId, 'sg_valid');
     assert.equal(validItem.name, 'Valid Item');
   });
+
+  it('drops orphaned items whose deleted parent group was a template group', () => {
+    const base = makeSnapshot({
+      groups: [
+        { id: 'bike_touring', name: 'Main Purchase Group', isTemplate: false, isPinned: false },
+        { id: 'tpl_del', name: 'Deleted Template', isTemplate: true, isPinned: false },
+        { id: 'g_del', name: 'Deleted Regular', isTemplate: false, isPinned: false },
+      ],
+      items: [
+        { id: 'i_tpl', groupId: 'tpl_del', name: 'Template Item', quantity: 1, plannedPrice: 100, category: 'Other' },
+      ],
+    });
+
+    const local = makeSnapshot({
+      groups: base.groups,
+      items: [
+        { id: 'i_tpl', groupId: 'tpl_del', name: 'Template Item Edited', quantity: 2, plannedPrice: 100, category: 'Other' },
+        { id: 'i_reg_orphan', groupId: 'g_del', name: 'Regular Orphan', quantity: 1, plannedPrice: 50, category: 'Other' },
+      ],
+    });
+
+    const remote = makeSnapshot({
+      groups: [
+        { id: 'bike_touring', name: 'Main Purchase Group', isTemplate: false, isPinned: false },
+      ],
+      items: [],
+    });
+
+    const merged = threeWayMerge(base, local, remote);
+
+    // Orphaned template item must be dropped, not moved to bike_touring
+    assert.equal(merged.items.some((i) => i.id === 'i_tpl'), false);
+
+    // Orphaned regular item still falls back to bike_touring
+    const regularOrphan = merged.items.find((i) => i.id === 'i_reg_orphan');
+    assert.ok(regularOrphan);
+    assert.equal(regularOrphan.groupId, 'bike_touring');
+  });
 });

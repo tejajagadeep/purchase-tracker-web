@@ -358,7 +358,27 @@ function mergeUnknownRootFields(base, local, remote) {
   return result;
 }
 
-function enforceReferentialIntegrity(groups, subGroups, items, fallbackCreatedAt) {
+function collectTemplateGroupIds(base, local, remote) {
+  const ids = new Set();
+  for (const snapshot of [base, local, remote]) {
+    const rawGroups = Array.isArray(snapshot?.groups) ? snapshot.groups : [];
+    for (const g of rawGroups) {
+      if (g && typeof g === 'object' && g.id != null && Boolean(g.isTemplate)) {
+        const id = String(g.id);
+        if (id) ids.add(id);
+      }
+    }
+  }
+  return ids;
+}
+
+function enforceReferentialIntegrity(
+  groups,
+  subGroups,
+  items,
+  fallbackCreatedAt,
+  templateGroupIds = new Set()
+) {
   const DEFAULT_GROUP_ID = 'bike_touring';
   const validGroupIds = new Set(
     groups.map((g) => String(g?.id ?? '')).filter(Boolean)
@@ -371,9 +391,13 @@ function enforceReferentialIntegrity(groups, subGroups, items, fallbackCreatedAt
     cleanedSubGroups.map((sg) => [String(sg.id), sg])
   );
 
-  const cleanedItems = items.map((item) => {
+  const cleanedItems = [];
+  for (const item of items) {
     const gId = String(item?.groupId ?? '');
     if (!validGroupIds.has(gId)) {
+      if (templateGroupIds.has(gId)) {
+        continue;
+      }
       if (!validGroupIds.has(DEFAULT_GROUP_ID)) {
         groups.push({
           id: DEFAULT_GROUP_ID,
@@ -387,25 +411,27 @@ function enforceReferentialIntegrity(groups, subGroups, items, fallbackCreatedAt
         });
         validGroupIds.add(DEFAULT_GROUP_ID);
       }
-      return {
+      cleanedItems.push({
         ...item,
         groupId: DEFAULT_GROUP_ID,
         subGroupId: null,
-      };
+      });
+      continue;
     }
 
     if (item.subGroupId != null) {
       const sg = validSubGroupsById.get(String(item.subGroupId));
       if (!sg || String(sg.groupId ?? '') !== gId) {
-        return {
+        cleanedItems.push({
           ...item,
           subGroupId: null,
-        };
+        });
+        continue;
       }
     }
 
-    return item;
-  });
+    cleanedItems.push(item);
+  }
 
   return {
     groups,
@@ -447,11 +473,13 @@ export function threeWayMerge(base, local, remote) {
 
   const fallbackCreatedAt =
     safeLocal.exportedAt || safeRemote.exportedAt || toLocalIsoString();
+  const templateGroupIds = collectTemplateGroupIds(safeBase, safeLocal, safeRemote);
   const { groups, subGroups, items } = enforceReferentialIntegrity(
     rawGroups,
     rawSubGroups,
     rawItems,
-    fallbackCreatedAt
+    fallbackCreatedAt,
+    templateGroupIds
   );
 
   const categories = mergeCategories(safeBase, safeLocal, safeRemote, itemSources);
